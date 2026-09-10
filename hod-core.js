@@ -1937,11 +1937,8 @@ function setup() {
     p5Canvas.setAttribute('aria-label', 'Hues of Dispositions — live webcam effects canvas');
     canvas.elt.addEventListener('contextmenu', (e) => e.preventDefault());
 
-    // Pause draw loop when tab is hidden (battery/thermal savings on mobile)
-    document.addEventListener('visibilitychange', () => {
-        if (document.hidden) { noLoop(); }
-        else { loop(); }
-    });
+    // Live projection must keep rendering when another app covers Chrome.
+    document.addEventListener('visibilitychange', _syncProjectionRenderMode);
 
     background(0);
     textFont('Helvetica Neue');
@@ -6391,6 +6388,59 @@ let _projWindow = null;
 let _projCanvas = null;
 let _projCtx = null;
 let _projActive = false;
+let _projCaptureMode = true;
+let _projBackgroundClock = null;
+let _projBackgroundTime = 0;
+
+function _syncProjectionRenderMode() {
+    if (!document.hidden || !_projActive) {
+        if (_projBackgroundClock) _projBackgroundClock.terminate();
+        _projBackgroundClock = null;
+        _projBackgroundTime = 0;
+        if (document.hidden) noLoop();
+        else if (!isLooping()) loop();
+        return;
+    }
+
+    // p5 uses requestAnimationFrame, which Chrome suspends for hidden pages.
+    // redraw() runs one complete p5 frame while its normal loop is stopped.
+    noLoop();
+    if (_projBackgroundClock) return;
+    try {
+        const clock = new Worker('hod-projection-clock.js?v=20260910');
+        _projBackgroundClock = clock;
+        _projBackgroundTime = performance.now();
+        clock.onmessage = () => {
+            if (_projBackgroundClock !== clock) return;
+            if (!_projWindow || _projWindow.closed) {
+                _onProjWindowClosed();
+                return;
+            }
+            if (!document.hidden || !_projActive) {
+                _syncProjectionRenderMode();
+                return;
+            }
+            const now = performance.now();
+            deltaTime = Math.min(250, now - _projBackgroundTime);
+            _projBackgroundTime = now;
+            try {
+                redraw();
+            } finally {
+                // Acknowledge only after rendering: slow effects cannot queue frames.
+                if (_projBackgroundClock === clock) clock.postMessage('next');
+            }
+        };
+        clock.onerror = () => {
+            if (_projBackgroundClock !== clock) return;
+            clock.terminate();
+            _projBackgroundClock = null;
+            console.error('Projection background clock failed. Keep the H.O.D. editor visible.');
+        };
+        clock.postMessage('next');
+    } catch (error) {
+        console.error('Projection background clock unavailable. Keep the H.O.D. editor visible.', error);
+    }
+}
 
 function toggleProjection() {
     if (_projActive) {
@@ -6410,11 +6460,14 @@ function openProjectionWindow() {
     }
     if (_projActive) return;
 
-    // Open a new window — user drags it to the projector display
-    let w = screen.width;
-    let h = screen.height;
+    // Capture stays on the operator's display; only MadMapper goes to the projector.
+    const modeControl = document.getElementById('projection-output-mode');
+    _projCaptureMode = !modeControl || modeControl.value !== 'direct';
+    let w = _projCaptureMode ? Math.min(960, screen.availWidth) : screen.width;
+    let h = _projCaptureMode ? Math.min(540, screen.availHeight) : screen.height;
     _projWindow = window.open('', 'hod-projection',
-        'width=' + w + ',height=' + h + ',menubar=no,toolbar=no,location=no,status=no,noopener=no');
+        'width=' + w + ',height=' + h + ',left=' + (window.screenX + 32) +
+        ',top=' + (window.screenY + 32) + ',menubar=no,toolbar=no,location=no,status=no,noopener=no');
 
     if (!_projWindow) {
         console.warn('Projection: popup blocked — allow popups for this site');
@@ -6433,13 +6486,13 @@ function openProjectionWindow() {
         '<style>' +
         '* { margin: 0; padding: 0; box-sizing: border-box; }' +
         'html, body { width: 100%; height: 100%; overflow: hidden; background: #000; cursor: none; }' +
-        'canvas { display: block; width: 100vw; height: 100vh; }' +
+        'canvas { display: block; width: 100vw; height: 100vh; object-fit: contain; }' +
         '.proj-hint { position: fixed; bottom: 20px; left: 50%; transform: translateX(-50%); ' +
         '  color: rgba(139,69,232,0.6); font: 12px/1 "Commit Mono", monospace; ' +
         '  letter-spacing: 1px; pointer-events: none; transition: opacity 1.5s; }' +
         '</style></head><body>' +
         '<canvas id="proj-canvas"></canvas>' +
-        '<div class="proj-hint" id="proj-hint">Press F for fullscreen &middot; ESC to exit</div>' +
+        (_projCaptureMode ? '' : '<div class="proj-hint" id="proj-hint">Press F for fullscreen &middot; ESC to exit</div>') +
         '</body></html>');
     doc.close();
 
@@ -6449,10 +6502,10 @@ function openProjectionWindow() {
     // Size canvas to match main p5 canvas
     _syncProjSize();
 
-    // Auto-fullscreen the projection window (removes Chrome title bar)
+    // Direct projection only: capture windows must remain on the laptop.
     // Try immediately — works when called from user gesture (Shift+P)
     setTimeout(() => {
-        if (_projWindow && !_projWindow.closed) {
+        if (!_projCaptureMode && _projWindow && !_projWindow.closed) {
             let d = _projWindow.document;
             if (d.documentElement && !d.fullscreenElement) {
                 d.documentElement.requestFullscreen().catch(() => {
@@ -6510,6 +6563,7 @@ function openProjectionWindow() {
     }, 500);
 
     _projActive = true;
+    _syncProjectionRenderMode();
     _updateProjUI(true);
 }
 
@@ -6518,8 +6572,9 @@ function _syncProjSize() {
     let dpr = _projWindow.devicePixelRatio || 1;
     let w = _projWindow.innerWidth;
     let h = _projWindow.innerHeight;
-    _projCanvas.width = Math.round(w * dpr);
-    _projCanvas.height = Math.round(h * dpr);
+    // Fixed backing dimensions in capture mode; resizing changes only its preview.
+    _projCanvas.width = _projCaptureMode ? 1920 : Math.round(w * dpr);
+    _projCanvas.height = _projCaptureMode ? 1080 : Math.round(h * dpr);
     _projCanvas.style.width = w + 'px';
     _projCanvas.style.height = h + 'px';
 }
@@ -6536,6 +6591,7 @@ function _onProjWindowClosed() {
     _projCanvas = null;
     _projCtx = null;
     _projActive = false;
+    _syncProjectionRenderMode();
     _updateProjUI(false);
 }
 

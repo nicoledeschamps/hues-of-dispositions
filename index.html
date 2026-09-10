@@ -7084,8 +7084,14 @@
                     <button class="selector-btn" id="export-save-btn" style="width:100%;margin:4px 0" disabled>SAVE RECORDING</button>
                     <div style="margin-top:12px;border-top:1px solid rgba(139,69,232,0.2);padding-top:12px">
                         <div class="slider-card-label">Live Output</div>
+                        <label for="projection-output-mode" class="hint-text">Output destination</label>
+                        <select id="projection-output-mode" class="selector-btn" style="width:100%;margin-top:6px" aria-describedby="projection-mode-help">
+                            <option value="capture">MadMapper / capture — stay on laptop</option>
+                            <option value="direct">Direct to projector — fullscreen</option>
+                        </select>
+                        <span id="projection-mode-help" class="hint-text">Choose before opening. Capture mode opens a clean 16:9 window on this display, without automatic fullscreen. Keep H.O.D. and MadMapper here; send only MadMapper’s final output to the projector.</span>
                         <button class="selector-btn" id="export-projection-btn" style="width:100%;margin:8px 0;background:rgba(139,69,232,0.15);border-color:rgba(139,69,232,0.4)">PROJECTION WINDOW</button>
-                        <span class="hint-text">Opens a clean second window — drag to external display, press F for fullscreen</span>
+                        <span class="hint-text">On Mac with HODSyphon: open the helper app, then select “HOD Output” under Syphon in MadMapper.</span>
 
                         <!-- Projection guide (collapsible) -->
                         <details class="proj-guide" style="margin-top:10px">
@@ -7093,19 +7099,20 @@
                             <div style="margin-top:8px;padding:10px;background:rgba(139,69,232,0.06);border:1px solid rgba(139,69,232,0.15);border-radius:6px;font-size:var(--font-xs);color:var(--text-secondary);line-height:1.6">
                                 <div style="font-weight:600;color:var(--text-primary);margin-bottom:6px">Simple Setup (flat surface)</div>
                                 <div style="padding-left:8px;margin-bottom:10px">
-                                    1. Connect projector as second display<br>
+                                    1. Connect projector as second display and choose <strong>Direct to projector</strong> above<br>
                                     2. Click <strong>PROJECTION WINDOW</strong> (or Shift+P)<br>
                                     3. Drag the window to your projector display<br>
                                     4. Press <strong>F</strong> in the projection window for fullscreen<br>
                                     5. Control effects from this screen — visuals play on the projector
                                 </div>
-                                <div style="font-weight:600;color:var(--text-primary);margin-bottom:6px">With MadMapper / Resolume</div>
+                                <div style="font-weight:600;color:var(--text-primary);margin-bottom:6px">With MadMapper</div>
                                 <div style="padding-left:8px;margin-bottom:10px">
-                                    1. Open the Projection Window<br>
-                                    2. In MadMapper: <strong>Add Input → Window Capture</strong><br>
-                                    3. Select <strong>"H.O.D. — Projection"</strong> from the window list<br>
-                                    4. Map the captured feed onto your surfaces<br>
-                                    <span style="color:var(--text-muted)">For lower latency: OBS → capture window → Syphon output → MadMapper receives the feed</span>
+                                    1. Choose <strong>MadMapper / capture</strong> above and open the Projection Window<br>
+                                    2. Keep this window on your laptop; do not move it to the projector<br>
+                                    3. If you use <strong>HODSyphon</strong> on Mac, launch it—it finds this window automatically. Allow Screen Recording if requested<br>
+                                    4. In MadMapper’s Syphon media, select <strong>HOD Output</strong> and assign it to your surfaces<br>
+                                    5. In MadMapper, send the final output to your projector; keep its editing interface on your laptop<br>
+                                    <span style="color:var(--text-muted)">HODSyphon is a separate Mac helper, not included in this website. Without it, use a window-capture bridge that publishes a MadMapper-compatible feed. Keep the capture window open and unminimized; use Restart Capture from the HOD menu-bar helper if needed. Keep its window size steady after setup.</span>
                                 </div>
                                 <div style="font-weight:600;color:var(--text-primary);margin-bottom:6px">Audio-Reactive Projection</div>
                                 <div style="padding-left:8px;margin-bottom:10px">
@@ -7396,7 +7403,7 @@
 </div>
 
 <!-- App modules (order matters: core → fx → audio → timeline → mask → tracking) -->
-<script src="hod-core.js?v=20260706"></script>
+<script src="hod-core.js?v=20260910b"></script>
 <script src="hod-fx.js?v=20260706"></script>
 <script src="hod-shader-fx.js?v=20260419"></script>
 <script src="hod-overlay.js?v=20260419"></script>
