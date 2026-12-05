@@ -22,3 +22,11 @@ harness-output/
 # Node
 node_modules/
 .gitnexus
+
+# Personal email artwork loaded by the local EMAIL blob collection
+local-email-blobs/
+desktop/dist/
+desktop/test-results/
+desktop/vendor/
+desktop/native/bin/
+desktop/native/Frameworks/

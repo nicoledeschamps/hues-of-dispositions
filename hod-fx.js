@@ -87,6 +87,7 @@ function _fxActive(name) {
 }
 
 function applyActiveEffects() {
+    if (typeof HODPatch !== 'undefined' && HODPatch.isActive()) { HODPatch.render(); return; }
     if (!masterFxEnabled || activeEffects.size === 0) return;
     // Adaptive quality: skip all CPU effects on mobile when performance is low
     if (typeof _adaptiveQuality !== 'undefined' && _adaptiveQuality >= 1 && typeof _isMobileDevice !== 'undefined' && _isMobileDevice) {
@@ -183,6 +184,7 @@ function applyActiveEffects() {
     if (_fxActive('sift')) applySift();
     if (_fxActive('slidestretch')) applySlideStretch();
     if (_fxActive('cornerpin')) applyCornerPin();
+    if (_fxActive('particlesphere')) applyParticleSphere();
 
     } finally {
     _cpuOnlyEffects = null;

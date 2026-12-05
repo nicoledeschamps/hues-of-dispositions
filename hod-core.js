@@ -2483,6 +2483,7 @@ function draw() {
             flushRegionFXInverted(document.getElementById('defaultCanvas0'));
         }
         if (blobStyle === 'particle') _updateBlobParticles();
+        if (blobStyle === 'email' && typeof HODEmailBlobs !== 'undefined') HODEmailBlobs.drawFrame(trackedPoints);
 
         drawingContext.restore(); // end clip
         if (blobsOpacity < 1.0) {
@@ -5311,7 +5312,7 @@ function toggleWebcam() {
 }
 
 let _currentFacingMode = 'user'; // user (front) or environment (back)
-let _webcamRetried = false;      // prevents infinite retry loop on camera error
+let _cameraRequestId = 0;       // invalidates camera requests after switching or stopping
 
 function flipCamera() {
     if (!usingWebcam) return;
@@ -5319,96 +5320,77 @@ function flipCamera() {
     startWebcam(null, _currentFacingMode);
 }
 
-function startWebcam(deviceId, facingMode) {
-    // Stop video audio if active (switching away from file video)
+async function startWebcam(deviceId, facingMode) {
+    const requestId = ++_cameraRequestId;
     if (typeof videoAudioActive !== 'undefined' && videoAudioActive && typeof stopVideoAudio === 'function') stopVideoAudio();
     if (typeof _videoAudioSource !== 'undefined') _videoAudioSource = null;
     const vab = document.getElementById('audio-src-video');
     if (vab) { vab.disabled = true; vab.classList.remove('active'); }
     if (videoEl) {
-        // Stop all tracks before switching (required for iOS)
-        if (videoEl.elt && videoEl.elt.srcObject) {
-            videoEl.elt.srcObject.getTracks().forEach(t => t.stop());
-        }
+        if (videoEl.elt?.srcObject) videoEl.elt.srcObject.getTracks().forEach(t => t.stop());
         videoEl.remove(); videoEl = null;
     }
     usingWebcam = true;
     videoLoaded = false;
+    videoPlaying = false;
     videoDuration = 0;
     hideTimeline();
     ui.webcamBtn.classList.add('active');
-    ui.fileName.innerText = 'webcam active';
+    ui.fileName.innerText = 'connecting camera…';
     currentMode = 5; _userMode = 5; _trackingLastMode = 5;
-
-    // Build constraints: deviceId > facingMode > default.
-    // When an explicit facingMode is requested (camera flip), honor it over the
-    // saved device — otherwise a saved deviceId pins the camera and flipping is a no-op.
     const savedDevice = facingMode ? deviceId : (deviceId || localStorage.getItem('hod-camera-device') || undefined);
-    let constraints;
-    if (savedDevice) {
-        // Use 'ideal' instead of 'exact' — 'exact' fails hard if device is temporarily unavailable
-        // (common with Continuity Camera / iPhone which can disconnect between sessions)
-        constraints = { video: { deviceId: { ideal: savedDevice } } };
-    } else if (facingMode) {
-        constraints = { video: { facingMode: facingMode } }; // loose, not exact (iOS compat)
-    } else {
-        constraints = { video: true };
-    }
-
-    videoEl = createCapture(constraints, () => {
-        videoEl.hide();
-        videoLoaded = true;
-        videoPlaying = true;
-        updateButtonStates();
-        syncPlayIcon(true);
-        // Update facing mode from actual stream track settings
-        if (videoEl.elt && videoEl.elt.srcObject) {
-            let track = videoEl.elt.srcObject.getVideoTracks()[0];
-            if (track) {
-                let settings = track.getSettings();
-                let facing = settings.facingMode;
-                if (facing === 'user' || facing === 'environment') {
-                    _currentFacingMode = facing;
-                } else {
-                    // No facingMode reported (common with iPhone Continuity Camera, external cams)
-                    // Detect from label — iPhone/Continuity = front cam, Sony/external = no mirror
-                    let lbl = (track.label || '').toLowerCase();
-                    if (lbl.includes('iphone') || lbl.includes('continuity') || lbl.includes('facetime')) {
-                        _currentFacingMode = 'user';
-                    } else if (!deviceId && !facingMode) {
-                        _currentFacingMode = 'user';
-                    }
-                }
-                // Log which device actually connected
-                console.log('[Camera] Connected:', track.label);
-                ui.fileName.innerText = track.label || 'webcam active';
-            }
-        }
-        // Populate device selector after permission is granted
+    // Explicit choices must never silently connect to a different camera.
+    const constraints = { audio: false, video: savedDevice
+        ? { deviceId: deviceId ? { exact: deviceId } : { ideal: savedDevice } }
+        : facingMode ? { facingMode } : true };
+    let stream;
+    let capture;
+    const fail = error => {
+        if (stream) stream.getTracks().forEach(track => track.stop());
+        if (requestId !== _cameraRequestId) return;
+        if (capture) capture.remove();
+        videoEl = null;
+        usingWebcam = false; videoLoaded = false; videoPlaying = false;
+        ui.webcamBtn.classList.remove('active');
+        const reason = error.name === 'NotAllowedError' ? 'camera permission denied'
+            : error.name === 'NotReadableError' ? 'camera unavailable or in use'
+            : ['NotFoundError', 'OverconstrainedError'].includes(error.name) ? 'selected camera unavailable'
+            : 'camera connection failed';
+        ui.fileName.innerText = reason + ' — reconnect or choose another camera';
+        console.warn('[Camera]', error.name, error.message);
+        syncPlayIcon(false);
         populateCameraDevices();
-        let flipBtn = document.getElementById('btn-flip-camera');
-        if (flipBtn) flipBtn.style.display = '';
-    });
-    // Handle webcam permission denial / errors — fallback to default camera
-    if (videoEl && videoEl.elt) {
-        videoEl.elt.addEventListener('error', () => {
-            // If using a saved deviceId that's stale, retry without it
-            if (savedDevice && !_webcamRetried) {
-                _webcamRetried = true;
-                localStorage.removeItem('hod-camera-device');
-                console.warn('[Camera] Saved device failed, retrying with default');
-                startWebcam(null, null);
-                return;
-            }
-            _webcamRetried = false;
-            usingWebcam = false;
-            videoLoaded = false;
-            videoPlaying = false;
-            ui.webcamBtn.classList.remove('active');
-            ui.fileName.innerText = 'webcam failed — check permissions';
-            syncPlayIcon(false);
-        });
-    }
+    };
+    try {
+        stream = await navigator.mediaDevices.getUserMedia(constraints);
+        if (requestId !== _cameraRequestId) { stream.getTracks().forEach(track => track.stop()); return; }
+        capture = createVideo([]);
+        videoEl = capture;
+        capture.hide();
+        capture.elt.muted = true;
+        capture.elt.setAttribute('playsinline', '');
+        capture.elt.addEventListener('error', () => fail(new Error('Camera media playback failed')), { once: true });
+        capture.elt.addEventListener('loadedmetadata', async () => {
+            if (requestId !== _cameraRequestId) return;
+            try {
+                await capture.elt.play();
+                if (requestId !== _cameraRequestId) return;
+                videoLoaded = true; videoPlaying = true;
+                updateButtonStates(); syncPlayIcon(true);
+                const track = stream.getVideoTracks()[0];
+                const facing = track?.getSettings().facingMode;
+                if (facing === 'user' || facing === 'environment') _currentFacingMode = facing;
+                else if (track) _currentFacingMode = /front|facetime|user/i.test(track.label) ? 'user' : 'environment';
+                ui.fileName.innerText = track?.label || 'webcam active';
+                console.log('[Camera] Connected:', track?.label);
+                populateCameraDevices();
+                const flipBtn = document.getElementById('btn-flip-camera');
+                if (flipBtn) flipBtn.style.display = '';
+                track?.addEventListener('ended', () => fail(new Error('Camera disconnected')), { once: true });
+            } catch (error) { fail(error); }
+        }, { once: true });
+        capture.elt.srcObject = stream;
+    } catch (error) { fail(error); }
 }
 
 function populateCameraDevices() {
@@ -5438,13 +5420,12 @@ function populateCameraDevices() {
                 btn.classList.add('active');
                 // Detect facing mode for mirror behavior:
                 // Front/selfie cameras should mirror, back/external cameras should not.
-                // iPhone Continuity Camera is a front-facing selfie cam — mirror it.
+                // Continuity Camera uses the iPhone rear camera; do not mirror it by name.
                 let label = (cam.label || '').toLowerCase();
                 let isFrontCam = label.includes('front') || label.includes('facetime') ||
-                    label.includes('user') || label.includes('iphone') ||
-                    label.includes('continuity') || (i === 0 && cams.length <= 2);
+                    label.includes('user');
                 _currentFacingMode = isFrontCam ? 'user' : 'environment';
-                if (usingWebcam) startWebcam(cam.deviceId);
+                startWebcam(cam.deviceId);
             });
             row.appendChild(btn);
         });
@@ -5452,6 +5433,7 @@ function populateCameraDevices() {
 }
 
 function stopWebcam() {
+    ++_cameraRequestId;
     if (videoEl) {
         if (videoEl.elt && videoEl.elt.srcObject) {
             videoEl.elt.srcObject.getTracks().forEach(t => t.stop());

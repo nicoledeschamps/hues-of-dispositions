@@ -5397,6 +5397,8 @@
         .sync-bars span:nth-child(3n) { opacity: 0.85; }
         .sync-bars:not(.is-live) span { height: 12%; opacity: 0.25; }
     </style>
+    <link rel="stylesheet" href="hod-menu.css">
+    <link rel="stylesheet" href="hod-studio.css?v=20261204-orbit">
     <!-- Mobile debug console (eruda) — triple-tap Saturn icon to toggle -->
     <script>
     (function(){
@@ -5446,18 +5448,18 @@
                 <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><circle cx="12" cy="12" r="5"/><ellipse cx="12" cy="12" rx="11" ry="3.5" transform="rotate(-25 12 12)"/></svg>
             </div>
             <div class="tb-brand-copy">
-                <strong>H.O.D.</strong>
-                <span>Audio sync at the center</span>
+                <strong>hues of dispositions</strong>
+                <span>HUESOFSATURN / creative video studio</span>
             </div>
         </div>
         <!-- Section Nav -->
         <nav class="tb-section-nav" id="section-nav" role="tablist" aria-label="Workspace sections">
-            <button class="section-tab active" data-section="create" data-short="CRT" role="tab" aria-selected="true"><svg class="tab-icon" viewBox="0 0 24 24"><path d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm5 11h-4v4h-2v-4H7v-2h4V7h2v4h4v2z"/></svg><span class="tab-label-full">Create</span><span class="tab-label-short">CRT</span></button>
-            <button class="section-tab" data-section="audio" data-short="AUD" role="tab" aria-selected="false"><svg class="tab-icon" viewBox="0 0 24 24"><path d="M12 3v10.55c-.59-.34-1.27-.55-2-.55C7.79 13 6 14.79 6 17s1.79 4 4 4 4-1.79 4-4V7h4V3h-6z"/></svg><span class="tab-label-full">Audio</span><span class="tab-label-short">AUD</span></button>
-            <button class="section-tab" data-section="track" data-short="BLB" role="tab" aria-selected="false"><svg class="tab-icon" viewBox="0 0 24 24"><path d="M12 4.5C7 4.5 2.73 7.61 1 12c1.73 4.39 6 7.5 11 7.5s9.27-3.11 11-7.5c-1.73-4.39-6-7.5-11-7.5zM12 17c-2.76 0-5-2.24-5-5s2.24-5 5-5 5 2.24 5 5-2.24 5-5 5zm0-8c-1.66 0-3 1.34-3 3s1.34 3 3 3 3-1.34 3-3-1.34-3-3-3z"/></svg><span class="tab-label-full">Blob Tracking</span><span class="tab-label-short">BLB</span></button>
-            <button class="section-tab" data-section="hands" data-short="HND" role="tab" aria-selected="false"><svg class="tab-icon" viewBox="0 0 24 24"><path d="M18 9V7c0-1.1-.9-2-2-2h-2c0-1.1-.9-2-2-2s-2 .9-2 2H8c-1.1 0-2 .9-2 2v2c-1.1 0-2 .9-2 2v7c0 1.1.9 2 2 2h12c1.1 0 2-.9 2-2v-7c0-1.1-.9-2-2-2zm-2-2v2h-2V5h2zm-6 0h2v4h-2V5zM8 7h2v4H8V7zm10 11H6v-7h2v1h2v-1h4v1h2v-1h2v7z"/></svg><span class="tab-label-full">Hand Tracking</span><span class="tab-label-short">HND</span></button>
-            <button class="section-tab" data-section="timeline" data-short="TL" role="tab" aria-selected="false"><svg class="tab-icon" viewBox="0 0 24 24"><path d="M3 14h4v-4H3v4zm0 5h4v-4H3v4zM3 9h4V5H3v4zm5 5h13v-4H8v4zm0 5h13v-4H8v4zM8 5v4h13V5H8z"/></svg><span class="tab-label-full">Timeline</span><span class="tab-label-short">TL</span></button>
-            <button class="section-tab" data-section="export" data-short="EXP" role="tab" aria-selected="false"><svg class="tab-icon" viewBox="0 0 24 24"><path d="M19 9h-4V3H9v6H5l7 7 7-7zM5 18v2h14v-2H5z"/></svg><span class="tab-label-full">Export</span><span class="tab-label-short">EXP</span></button>
+            <button class="section-tab active" data-section="create" data-short="CRT" role="tab" aria-selected="true"><svg class="tab-icon" viewBox="0 0 24 24"><path d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm5 11h-4v4h-2v-4H7v-2h4V7h2v4h4v2z"/></svg><span class="tab-label-full">Create</span><span class="tab-label-short">Create</span></button>
+            <button class="section-tab" data-section="audio" data-short="AUD" role="tab" aria-selected="false"><svg class="tab-icon" viewBox="0 0 24 24"><path d="M12 3v10.55c-.59-.34-1.27-.55-2-.55C7.79 13 6 14.79 6 17s1.79 4 4 4 4-1.79 4-4V7h4V3h-6z"/></svg><span class="tab-label-full">Audio</span><span class="tab-label-short">Audio</span></button>
+            <button class="section-tab" data-section="track" data-short="BLB" role="tab" aria-selected="false"><svg class="tab-icon" viewBox="0 0 24 24"><path d="M12 4.5C7 4.5 2.73 7.61 1 12c1.73 4.39 6 7.5 11 7.5s9.27-3.11 11-7.5c-1.73-4.39-6-7.5-11-7.5zM12 17c-2.76 0-5-2.24-5-5s2.24-5 5-5 5 2.24 5 5-2.24 5-5 5zm0-8c-1.66 0-3 1.34-3 3s1.34 3 3 3 3-1.34 3-3-1.34-3-3-3z"/></svg><span class="tab-label-full">Blob Tracking</span><span class="tab-label-short">Blobs</span></button>
+            <button class="section-tab" data-section="hands" data-short="HND" role="tab" aria-selected="false"><svg class="tab-icon" viewBox="0 0 24 24"><path d="M18 9V7c0-1.1-.9-2-2-2h-2c0-1.1-.9-2-2-2s-2 .9-2 2H8c-1.1 0-2 .9-2 2v2c-1.1 0-2 .9-2 2v7c0 1.1.9 2 2 2h12c1.1 0 2-.9 2-2v-7c0-1.1-.9-2-2-2zm-2-2v2h-2V5h2zm-6 0h2v4h-2V5zM8 7h2v4H8V7zm10 11H6v-7h2v1h2v-1h4v1h2v-1h2v7z"/></svg><span class="tab-label-full">Hand Tracking</span><span class="tab-label-short">Hands</span></button>
+            <button class="section-tab" data-section="timeline" data-short="TL" role="tab" aria-selected="false"><svg class="tab-icon" viewBox="0 0 24 24"><path d="M3 14h4v-4H3v4zm0 5h4v-4H3v4zM3 9h4V5H3v4zm5 5h13v-4H8v4zm0 5h13v-4H8v4zM8 5v4h13V5H8z"/></svg><span class="tab-label-full">Timeline</span><span class="tab-label-short">Time</span></button>
+            <button class="section-tab" data-section="export" data-short="EXP" role="tab" aria-selected="false"><svg class="tab-icon" viewBox="0 0 24 24"><path d="M19 9h-4V3H9v6H5l7 7 7-7zM5 18v2h14v-2H5z"/></svg><span class="tab-label-full">Export</span><span class="tab-label-short">Export</span></button>
         </nav>
         <!-- Actions zone (single container for 3-column grid) -->
         <div class="tb-actions">
@@ -5674,6 +5676,20 @@
                 | Made with HUESOFSATURN
             </div>
         </div>
+
+    <!-- GUIDE RAIL (Layer 1 — upgraded) -->
+    <aside id="guide-rail" class="guide-rail hidden" aria-label="Guide">
+        <div class="guide-header">
+            <span class="guide-kicker">GUIDE</span>
+            <h3 class="guide-title" id="guide-title"></h3>
+            <span class="guide-badge" id="guide-badge"></span>
+            <button class="guide-close" id="guide-close" aria-label="Close guide">&times;</button>
+        </div>
+        <div id="guide-suggestion" class="guide-suggestion"></div>
+        <details class="guide-steps-disclosure"><summary>All steps</summary><div id="guide-steps" class="guide-steps"></div></details>
+        <div id="guide-tracker" class="guide-tracker"></div>
+    </aside>
+
 
         <!-- Panel tabs removed — section nav is sole controller -->
 
@@ -6017,6 +6033,25 @@
                     <button class="selector-btn" data-value="particle" title="Particle emitter">PARTICLE</button>
                     <button class="selector-btn" data-value="label2" title="Pill chip with coords">LABEL2</button>
                     <button class="selector-btn" data-value="backdrop" title="Filled backdrop">BACKDROP</button>
+                    <button class="selector-btn" data-value="email" title="One rejection email follows a tracked blob">EMAIL</button>
+                </div>
+                <div class="control-group" id="email-blob-controls" hidden style="margin-top:10px;">
+                    <span class="hint-text">One email follows one tracked blob. Use Previous and Next to change the email; Hold Position keeps it still.</span>
+                    <span id="email-blob-current" role="status" aria-live="polite" style="display:block;font-size:var(--font-xs);color:var(--text-primary);margin:6px 0;">No email selected</span>
+                    <div class="selector-row selector-wrap">
+                        <button class="selector-btn" id="email-blob-prev" type="button" disabled>PREVIOUS</button>
+                        <button class="selector-btn" id="email-blob-next" type="button" disabled>NEXT</button>
+                        <button class="selector-btn" id="email-blob-hold" type="button" aria-pressed="false">HOLD POSITION</button>
+                    </div>
+                    <div class="selector-row selector-wrap" style="margin-top:6px;">
+                        <label class="selector-btn" for="email-blob-files">LOAD IMAGES</label>
+                        <input id="email-blob-files" type="file" accept="image/png,image/jpeg,image/webp" multiple hidden>
+                        <button class="selector-btn" id="email-blob-reload" type="button">LOCAL COLLECTION</button>
+                    </div>
+                    <span id="email-blob-status" role="status" aria-live="polite" style="display:block;font-size:var(--font-xs);color:var(--text-muted);margin:8px 0;">Choose EMAIL to load your local collection.</span>
+                    <label for="email-blob-size">Card Width <span class="value-display" id="email-blob-size-value">32%</span></label>
+                    <input id="email-blob-size" type="range" min="5" max="70" step="1" value="32">
+                    <span class="hint-text">Width as a percentage of the video. Images stay local to this browser.</span>
                 </div>
                 <!-- Region Effects -->
                 <div class="control-group" id="region-fx-group" style="margin-top:10px;">
@@ -6143,12 +6178,12 @@
             <div data-section-content="audio" class="section-content">
 
             <!-- Audio Guide Card (inline, dismissible) -->
-            <div id="audio-guide-card" class="guide-card hidden">
-                <div class="guide-card-header">
+            <details id="audio-guide-card" class="guide-card hidden">
+                <summary class="guide-card-header">
                     <span class="guide-kicker">GUIDE</span>
                     <span class="guide-card-title">Audio Sync Guide</span>
                     <button class="guide-close" id="audio-guide-close" aria-label="Close audio guide">&times;</button>
-                </div>
+                </summary>
                 <ol class="guide-steps">
                     <li class="guide-step">
                         <span class="guide-step-num">1</span>
@@ -6193,7 +6228,7 @@
                         </div>
                     </li>
                 </ol>
-            </div>
+            </details>
 
             <!-- Audio Source -->
             <div class="control-group">
@@ -7136,19 +7171,6 @@
         </div>
     </aside>
 
-    <!-- GUIDE RAIL (Layer 1 — upgraded) -->
-    <aside id="guide-rail" class="guide-rail hidden" aria-label="Guide">
-        <div class="guide-header">
-            <span class="guide-kicker">GUIDE</span>
-            <h3 class="guide-title" id="guide-title"></h3>
-            <span class="guide-badge" id="guide-badge"></span>
-            <button class="guide-close" id="guide-close" aria-label="Close guide">&times;</button>
-        </div>
-        <div id="guide-suggestion" class="guide-suggestion"></div>
-        <div id="guide-steps" class="guide-steps"></div>
-        <div id="guide-tracker" class="guide-tracker"></div>
-    </aside>
-
     <!-- TIMELINE -->
     <div id="timeline-container" class="hidden">
         <div id="tl-resize-handle"></div>
@@ -7403,16 +7425,25 @@
 </div>
 
 <!-- App modules (order matters: core → fx → audio → timeline → mask → tracking) -->
-<script src="hod-core.js?v=20260910b"></script>
-<script src="hod-fx.js?v=20260706"></script>
+<script src="hod-core.js?v=20260910e"></script>
+<script src="hod-fx.js?v=20261119-sphere"></script>
 <script src="hod-shader-fx.js?v=20260419"></script>
 <script src="hod-overlay.js?v=20260419"></script>
 <script src="hod-audio.js?v=20260427b"></script>
 <script src="hod-timeline.js?v=20260706"></script>
 <script src="hod-mask.js?v=20260419"></script>
-<script src="hod-tracking.js?v=20260706b"></script>
+<script src="hod-email-blobs.js?v=20260910d"></script>
+<script src="hod-tracking.js?v=20260910d"></script>
 <script src="hod-hands.js?v=20260422e"></script>
 <script src="hod-region-fx.js?v=20260709"></script>
+<link rel="stylesheet" href="hod-patch.css?v=20261204-orbit">
+<script src="hod-person-mask.js?v=20261119-person"></script>
+<script src="hod-particle-sphere.js?v=20261119-person"></script>
+<script src="hod-patch-model.js"></script>
+<script src="hod-patch-engine.js?v=20261119-subject"></script>
+<script src="hod-patch-ui.js"></script>
+<script src="hod-patch-layout.js?v=20261119-workspace"></script>
+<script src="hod-patch-preview.js?v=20261119-preview"></script>
 
 <!-- MediaPipe Interactive Segmenter (AI Magic Mask) -->
 <script type="module">

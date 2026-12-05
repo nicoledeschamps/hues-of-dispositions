@@ -1054,6 +1054,7 @@ function drawBlobStyle(p, w, h, tbc, alpha, weight) {
     let px = p.posicao.x, py = p.posicao.y;
 
     switch (blobStyle) {
+        case 'email':    break; // A single email is drawn after the blob loop.
         case 'none':     break; // no border drawn
         case 'lframe':   _drawLFrame(px, py, w, h, r, g, b, a, wt); break;
         case 'xframe':   _drawXFrame(px, py, w, h, r, g, b, a, wt); break;

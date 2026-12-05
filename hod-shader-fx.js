@@ -2461,6 +2461,7 @@ function initShaderFX() {
 }
 
 function processShaderFX() {
+    if (typeof HODPatch !== 'undefined' && HODPatch.isActive()) return;
     // Lazy init: if pipeline failed at setup() time, retry now
     if (!shaderFX.ready && !shaderFX.gl && typeof p5Canvas !== 'undefined' && p5Canvas) {
         initShaderFX();

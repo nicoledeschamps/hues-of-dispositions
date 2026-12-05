@@ -1,0 +1,70 @@
+/* Patch workspace shares the What Orbits You palette with the studio. */
+#patch-toggle{height:30px;padding:0 11px;border:1px solid #646b76;background:#181a20;color:#edf1f4;border-radius:5px;font:11px -apple-system,BlinkMacSystemFont,sans-serif;white-space:nowrap;cursor:pointer}
+#patch-toggle[aria-expanded=true]{background:#7c4050;color:#edf1f4}
+#hod-patch{position:fixed;z-index:1400;inset:auto 14px 14px;height:min(60dvh,640px);min-height:330px;border:1px solid #555b66;border-radius:10px;background:#07080b;color:#edf1f4;box-shadow:0 15px 70px #0008;display:flex;flex-direction:column;font:12px/1.5 -apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;overflow:hidden}
+#hod-patch[hidden]{display:none}
+#hod-patch *{box-sizing:border-box}
+#hod-patch button,#hod-patch select,.patch-file{font:11px/1.4 -apple-system,BlinkMacSystemFont,sans-serif;color:#c4c9cf;border:1px solid #444953;background:#181a20;border-radius:4px;min-height:29px;padding:4px 9px;cursor:pointer}
+#hod-patch button:hover,.patch-file:hover{background:#30333b}
+#hod-patch button:disabled{opacity:.35;cursor:default}
+#hod-patch :focus-visible,#patch-toggle:focus-visible{outline:2px solid #d39aa8;outline-offset:3px}
+.patch-bar{display:flex;align-items:center;justify-content:space-between;padding:12px 16px;border-bottom:1px solid #393d46;gap:14px;flex-shrink:0}
+.patch-heading{display:flex;align-items:center;gap:16px}.patch-kicker{font-size:9px;letter-spacing:.13em;color:#8d939b}.patch-heading h2{font:italic 26px/1 Palatino,'Palatino Linotype',serif;margin:0;color:#edf1f4}
+.patch-tools{display:flex;align-items:center;gap:6px;flex-wrap:wrap}.patch-file{position:relative}.patch-file input{position:absolute;width:1px;height:1px;opacity:0}.patch-file:focus-within{outline:2px solid #d39aa8}
+.patch-body{display:flex;min-height:0;flex:1}.patch-canvas-wrap{flex:1;min-width:0;display:flex;flex-direction:column;background:#07080b}.patch-canvas{overflow:auto;flex:1;min-height:0;background-image:radial-gradient(#8d939b40 .75px,transparent .75px);background-size:20px 20px;overscroll-behavior:contain;scrollbar-color:#646b76 #101116}.patch-world{position:relative;isolation:isolate;transform-origin:top left}.patch-nodes{position:absolute;inset:0;pointer-events:none}.patch-node{pointer-events:auto;position:absolute;width:190px;border:1px solid #646b76;background:#14161c;border-radius:7px;box-shadow:0 8px 20px #0004;overflow:visible}.patch-node.selected{border-color:#d39aa8;box-shadow:0 0 0 1px #d39aa844,0 8px 20px #0004}.patch-node.bypassed{opacity:.55}
+#hod-patch .patch-node-head{display:flex;flex-direction:column;align-items:flex-start;text-align:left;width:100%;border:0;border-bottom:1px solid #444953;border-radius:6px 6px 0 0;padding:12px 14px;background:transparent;cursor:grab;touch-action:none;user-select:none}.patch-node-type{font-size:8px;color:#a9afb7;letter-spacing:.12em}.patch-node strong{font-size:14px;font-weight:500;margin:5px 0;color:#edf1f4}.patch-node-state{font-size:10px;color:#c4c9cf}.patch-image-ports{display:flex;justify-content:space-between;padding:9px 0}.patch-mod-port{padding:0 0 10px}.patch-port i,.patch-dot{display:inline-block;width:7px;height:7px;border-radius:50%;background:#edf1f4;flex-shrink:0}.patch-dot.audio,.patch-port.audio i{background:#d39aa8}.patch-dot{margin:0 5px 0 12px}#hod-patch .patch-port{display:flex;align-items:center;gap:7px;border:0;background:transparent;padding:3px 7px;font-size:10px;color:#c4c9cf;min-height:25px}#hod-patch .patch-port[data-direction=out]{flex-direction:row-reverse}.patch-port[data-direction=in] i{margin-left:-11px}.patch-port[data-direction=out] i{margin-right:-11px}.patch-audio-node{border-color:#7c4050}.patch-audio-bands{display:flex;flex-direction:column;align-items:stretch;padding:7px 0}.patch-audio-bands .patch-port{justify-content:flex-start}
+.patch-wires{position:absolute;inset:0;overflow:visible;pointer-events:none}.patch-wire{fill:none;stroke:#edf1f4;stroke-width:2;pointer-events:stroke;cursor:pointer;opacity:.8}.patch-wire.audio{stroke:#d39aa8;stroke-dasharray:5 4}.patch-wire:hover,.patch-wire:focus{stroke-width:5;opacity:1;outline:0}
+.patch-inspector{width:260px;flex-shrink:0;padding:20px;overflow:auto;background:#101116;border-left:1px solid #393d46}.patch-inspector h3{font-size:17px;font-weight:500;letter-spacing:-.02em;margin:8px 0 14px}.patch-inspector p,.patch-inspector li{font-size:11px;color:#c4c9cf;line-height:1.7}.patch-inspector ol{padding-left:18px}.patch-inspector label{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:7px;font-size:11px;color:#c4c9cf;margin:14px 0}.patch-inspector input[type=range]{width:100%;height:15px;accent-color:#d39aa8;order:2;margin:0}.patch-inspector input[type=color]{width:45px;height:26px;background:transparent;border:1px solid #777}.patch-inspector select{max-width:100%;width:100%}.patch-inspector output{font:10px monospace;color:#edf1f4}.patch-inspector-section{border-top:1px solid #393d46;margin-top:22px;padding-top:12px}.patch-inspector-section h3{font-size:12px}.patch-inspector-actions{display:flex;gap:6px}.patch-fine{font-size:10px!important;color:#8f899a!important}.patch-canvas-footer{display:flex;align-items:center;justify-content:space-between;padding:5px 10px;border-top:1px solid #2f2c35;font-size:9px;color:#aaa4b4;background:#19181c}.patch-canvas-footer output{display:inline-block;width:45px;text-align:center}.patch-status{min-height:29px;padding:6px 16px;border-top:1px solid #39353f;color:#bdb6c9;font-size:10px;flex-shrink:0}.sr-only{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0,0,0,0)}
+@media(max-width:800px){#hod-patch{inset:auto 6px 6px;height:70dvh;min-height:300px}.patch-bar{align-items:flex-start;padding:10px}.patch-heading{display:block}.patch-heading .patch-kicker{display:none}.patch-tools{justify-content:flex-end;gap:4px}#patch-layout,#patch-redo{display:none}.patch-inspector{width:205px;padding:13px}.patch-heading h2{font-size:24px}.patch-status{font-size:9px}.patch-canvas-footer>span{display:none}}
+@media(max-width:520px){#hod-patch{height:80dvh}.patch-body{flex-direction:column}.patch-canvas-wrap{min-height:210px;flex:1}.patch-inspector{width:100%;max-height:180px;border-left:0;border-top:1px solid #393d46}.patch-inspector h3{font-size:14px;margin:2px 0 8px}.patch-inspector label{margin:8px 0}.patch-inspector-section{margin-top:12px}.patch-tools{max-width:290px}#patch-save,.patch-file{font-size:9px!important;padding:4px 6px!important}#patch-toggle{font-size:10px;padding:0 7px}.patch-heading{align-self:center}}
+
+.patch-audio-node .patch-node-head{padding:8px 12px}.patch-audio-node .patch-node-type{display:none}.patch-audio-node .patch-node-state{font-size:9px}.patch-audio-node .patch-audio-bands{display:grid;grid-template-columns:1fr 1fr;padding:5px 0}.patch-audio-node .patch-audio-bands .patch-port{justify-content:flex-start}#hod-patch .patch-audio-node strong{font-size:12px;margin:0}
+
+.patch-audio-input{position:absolute;width:1px;height:1px;opacity:0;overflow:hidden;bottom:0;left:0}.patch-audio-controls{display:flex;gap:5px;padding:8px;border-top:1px solid #45404d;flex-wrap:wrap}#hod-patch .patch-audio-controls .patch-file,#hod-patch .patch-audio-controls button{font-size:9px;min-height:25px;padding:4px 6px}.patch-audio-node .patch-node-state{max-width:160px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+
+/* Patch takes over the studio; auxiliary panels become optional drawers. */
+body.patch-open{--patch-timeline-size:0px;background:#000000}
+body.patch-open #hod-patch{inset:calc(var(--patch-toolbar-bottom,64px) + var(--patch-preview-rendered,var(--patch-preview-size,35dvh)) + 8px) 8px calc(8px + var(--patch-timeline-size));height:auto;min-height:0;border-radius:8px}
+body.patch-open canvas#defaultCanvas0{position:fixed!important;top:var(--patch-toolbar-bottom,64px)!important;left:8px!important;width:calc(100vw - 16px)!important;height:var(--patch-preview-rendered,var(--patch-preview-size,35dvh))!important;object-fit:contain;background:#000000}
+body.patch-open #left-panel:not(.drawer-open),body.patch-open #right-panel:not(.drawer-open){visibility:hidden!important;pointer-events:none!important}
+body.patch-open #left-panel.drawer-open,body.patch-open #right-panel.drawer-open{position:fixed!important;top:var(--patch-toolbar-bottom,64px)!important;bottom:12px!important;width:min(340px,90vw)!important;height:auto!important;transform:none!important;z-index:1600!important;visibility:visible!important}
+body.patch-open #left-panel.drawer-open{left:8px!important}
+body.patch-open #right-panel.drawer-open{right:8px!important;left:auto!important}
+body.patch-open #close-left-panel,body.patch-open #close-right-panel{display:flex!important}
+body.patch-open #panel-overlay.visible{display:block!important;z-index:1500!important}
+body.patch-open #timeline-container{display:none!important}
+body.patch-open.patch-show-timeline{--patch-timeline-size:180px}
+body.patch-open.patch-show-timeline #timeline-container{display:flex!important;position:fixed!important;left:8px!important;right:8px!important;bottom:8px!important;height:172px!important;z-index:1401!important}
+body.patch-open #canvas-empty-state,body.patch-open #section-intro{display:none!important}
+#patch-preview-divider{display:none}
+body.patch-open #patch-preview-divider{display:block;position:fixed;left:8px;right:8px;top:calc(var(--patch-toolbar-bottom,64px) + var(--patch-preview-rendered,var(--patch-preview-size,35dvh)));height:8px;z-index:1402;cursor:row-resize;touch-action:none;background:#30333b;border-radius:3px}
+#patch-preview-divider:after{content:'';display:block;width:44px;height:2px;margin:3px auto;background:#d39aa8}
+#patch-preview-divider:focus-visible{outline:2px solid #d39aa8}
+.patch-workspace-tools{display:flex;align-items:center;gap:6px;padding:7px 14px;border-bottom:1px solid #393d46;flex-shrink:0;flex-wrap:wrap}
+.patch-workspace-tools>span:first-child{font-size:9px;letter-spacing:.13em;color:#8d939b;margin-right:8px}
+#hod-patch .patch-workspace-tools button{min-height:25px;font-size:10px}
+#hod-patch .patch-workspace-tools button[aria-pressed=true]{background:#7c4050;color:#edf1f4}
+.patch-layout-hint{margin-left:auto;font-size:10px;color:#8d939b}
+body.patch-open.patch-graph-expanded #hod-patch{top:var(--patch-toolbar-bottom,64px)}
+body.patch-open.patch-graph-expanded canvas#defaultCanvas0,body.patch-open.patch-graph-expanded #patch-preview-divider{visibility:hidden}
+@media(max-width:800px){.patch-layout-hint{display:none}body.patch-open #hod-patch .patch-bar{gap:6px;padding:8px}.patch-workspace-tools{padding:6px 10px}.patch-workspace-tools>span:first-child{display:none}}
+@media(max-width:520px){body.patch-open .patch-inspector{max-height:145px}body.patch-open .patch-canvas-wrap{min-height:100px}body.patch-open .patch-heading{display:none}}
+
+body.patch-open.patch-show-timeline{--patch-preview-rendered:min(var(--patch-preview-size,35dvh),20dvh);--patch-timeline-size:150px}
+body.patch-open.patch-show-timeline #timeline-container{height:142px!important}
+.particle-person-status{font:11px/1.6 -apple-system,BlinkMacSystemFont,sans-serif;color:#b7d6c8;padding:9px 10px;background:#202b26;border:1px solid #3d5145;border-radius:4px;margin:10px 0}
+/* Fit the video rather than scaling empty canvas margins into the preview. */
+#patch-preview-stage{display:none}
+body.patch-open #patch-preview-stage{display:block;position:fixed;top:var(--patch-toolbar-bottom,64px);left:8px;right:8px;height:var(--patch-preview-rendered,var(--patch-preview-size,35dvh));z-index:2;background:#000000;overflow:hidden;border:1px solid #30333b;border-radius:6px}
+body.patch-open canvas#defaultCanvas0{visibility:hidden}
+#patch-preview-canvas{display:block;width:100%;height:100%;touch-action:none}
+.patch-preview-controls{position:absolute;top:8px;left:10px;right:10px;display:flex;gap:4px;align-items:center;pointer-events:none}
+.patch-preview-controls span{font:9px -apple-system,BlinkMacSystemFont,sans-serif;letter-spacing:.15em;color:#c4c9cf;margin-right:auto;background:#111c;padding:6px;border-radius:3px}
+.patch-preview-controls button{pointer-events:auto;background:#181a20ed;border:1px solid #646b76;color:#edf1f4;border-radius:4px;padding:5px 9px;font:10px -apple-system,BlinkMacSystemFont,sans-serif;cursor:pointer}
+.patch-preview-controls button[aria-pressed=true]{background:#7c4050;color:#edf1f4}
+.patch-preview-controls button:focus-visible{outline:2px solid #d39aa8;outline-offset:2px}
+.patch-preview-empty{position:absolute;top:45%;left:10px;right:10px;text-align:center;font:12px -apple-system,BlinkMacSystemFont,sans-serif;color:#a9afb7;pointer-events:none}
+body.patch-open.patch-graph-expanded #patch-preview-stage{display:none}
+body.patch-open.patch-preview-focused #patch-preview-stage{height:calc(100dvh - var(--patch-toolbar-bottom,64px) - 8px);z-index:1450}
+body.patch-open.patch-preview-focused #hod-patch,body.patch-open.patch-preview-focused #patch-preview-divider,body.patch-open.patch-preview-focused #timeline-container{visibility:hidden}
+@media(max-width:520px){.patch-preview-controls{left:5px;right:5px}.patch-preview-controls button{padding:5px 7px}.patch-preview-controls span{font-size:8px}}

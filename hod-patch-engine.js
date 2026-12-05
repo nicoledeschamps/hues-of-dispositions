@@ -1,0 +1,132 @@
+/* Optional ordered renderer. The regular controls remain the source of effect values. */
+const HODPatch = (() => {
+    'use strict';
+    const M = HODPatchModel;
+    let graph = M.empty(), enabled = false, revision = 0;
+    const cpuOrder = 'sepia tint palette gradmap duotone thermal bricon threshold exposure colortemp rgbgain levels colorbal colmatrix emboss chroma rgbshift curve wave jitter mblur blursharp modulate ripple swirl reedglass polar2rect rect2polar radblur zoomblur circblur elgrid bloom dither atkinson pxsort pixel smartpixel y2kblue glitch noise grain crt ntsc paperscan xerox grunge automata pixelflow halftone ascii dots led printstamp grid scanlines vignette stripe sift slidestretch cornerpin particlesphere'.split(' ');
+    const label = id => FX_UI_CONFIG[id]?.label || id;
+    const catalog = () => Object.keys(FX_UI_CONFIG).filter(id => EFFECT_FN_MAP[id]);
+    function refresh() {
+        for (const fn of [updateEffectCardStates, updateFxOnButton, updateDropdownMarkers, updatePostProcessList, updateCardHighlights]) fn();
+    }
+    function sync() {
+        if (!enabled) return;
+        for (const node of [...graph.nodes]) if (node.kind === 'effect' && !activeEffects.has(node.id)) graph = M.remove(graph, node.id);
+        const ordered = [...cpuOrder.filter(id => !SHADER_EFFECT_REGISTRY[id]), ...SHADER_CHAIN_ORDER, ...activeEffects];
+        for (const id of ordered) if (activeEffects.has(id) && catalog().includes(id)) graph = M.insert(graph, id);
+        for (const n of graph.nodes) if (n.kind === 'effect') n.bypass = hiddenEffects.has(n.id);
+    }
+    function activate() { if (!enabled) { enabled = true; sync(); revision++; } }
+    function setGraph(next) { graph = M.validate(next, catalog()); enabled = true; revision++; save(); }
+    function add(id) { if (!catalog().includes(id)) return; activate(); activeEffects.add(id); hiddenEffects.delete(id); graph = M.insert(graph, id); refresh(); revision++; save(); }
+    function remove(id) { graph = M.remove(graph, id); activeEffects.delete(id); hiddenEffects.delete(id); disconnectAudio(id); refresh(); revision++; save(); }
+    function bypass(id) { if (hiddenEffects.has(id)) hiddenEffects.delete(id); else hiddenEffects.add(id); sync(); refresh(); revision++; save(); }
+    function disconnectAudio(id) {
+        const cfg = fxAudioSync[id];
+        if (cfg) {
+            if (cfg._baseValue !== null && cfg._baseValue !== undefined) FX_PARAM_MAP[id]?.[cfg.paramIndex]?.s(cfg._baseValue);
+            cfg.enabled = false; cfg._baseValue = null;
+            if (typeof syncFxAudioSyncUI === 'function') syncFxAudioSyncUI(id);
+            syncControls(id);
+            if (typeof buildAudioSyncSummaryPanel === 'function') buildAudioSyncSummaryPanel();
+            _saveFxAudioSync();
+        }
+    }
+    function audio(id, band, index) {
+        const param = FX_PARAM_MAP[id]?.[index];
+        if (!param || typeof param.g() !== 'number') throw Error('Choose a numeric parameter.');
+        disconnectAudio(id);
+        const cfg = _ensureFxAudioSync(id);
+        Object.assign(cfg, { enabled: true, band, paramIndex: index, _baseValue: null });
+        syncFxAudioSyncUI(id); if (typeof buildAudioSyncSummaryPanel === 'function') buildAudioSyncSummaryPanel(); _saveFxAudioSync(); revision++; save();
+    }
+    function render() {
+        if (!enabled || !masterFxEnabled) return;
+        if (!shaderFX.ready && !shaderFX.gl && p5Canvas) initShaderFX();
+        const chain = M.order(graph).filter(id => activeEffects.has(id) && !hiddenEffects.has(id));
+        const gpuReady = shaderFX.ready && shaderFX.enabled;
+        const previousChain = shaderFX.effectChain, previousActive = shaderFX.activeEffects;
+        try {
+            for (let i = 0; i < chain.length;) {
+                const id = chain[i];
+                if (gpuReady && SHADER_EFFECT_REGISTRY[id]) {
+                    const group = [];
+                    while (i < chain.length && SHADER_EFFECT_REGISTRY[chain[i]]) group.push(chain[i++]);
+                    shaderFX.activeEffects = new Set(group);
+                    shaderFX.setEffectChain(group);
+                    for (const effect of group) SHADER_EFFECT_REGISTRY[effect].sync();
+                    drawingContext.save();
+                    try {
+                        if (videoW > 0) { drawingContext.beginPath(); drawingContext.rect(videoX, videoY, videoW, videoH); drawingContext.clip(); }
+                        shaderFX.process(p5Canvas);
+                    } finally { drawingContext.restore(); }
+                } else { applySingleEffect(id); i++; }
+            }
+        } finally { shaderFX.effectChain = previousChain; shaderFX.activeEffects = previousActive; }
+    }
+    function snapshot() {
+        sync();
+        const params = {}, audio = {};
+        for (const n of graph.nodes.filter(n => n.kind === 'effect')) {
+            const cfg = fxAudioSync[n.id];
+            params[n.id] = (FX_PARAM_MAP[n.id] || []).map((p, i) => cfg?.enabled && cfg.paramIndex === i && cfg._baseValue != null ? cfg._baseValue : p.g());
+            if (cfg?.enabled) audio[n.id] = { band: cfg.band, paramIndex: cfg.paramIndex, sensitivity: cfg.sensitivity, threshold: cfg.threshold, release: cfg.release };
+        }
+        return { ...M.clone(graph), params, audio };
+    }
+    function parameterControl(id, variable) {
+        return (FX_UI_CONFIG[id]?.controls || []).find(c => {
+            const assignment = String(c.setter).match(/=>\s*([\w$]+)\s*=/);
+            return assignment?.[1] === variable;
+        });
+    }
+    function controlValue(id, control) {
+        const assignment = String(control.setter).match(/=>\s*([\w$]+)\s*=/);
+        return FX_PARAM_MAP[id]?.find(p => p.v === assignment?.[1])?.g();
+    }
+    function syncControls(id) {
+        syncFxControlsForEffect(id);
+        for (const control of FX_UI_CONFIG[id]?.controls || []) {
+            const value = controlValue(id, control);
+            if (value === undefined) continue;
+            const input = document.getElementById(control.sid || control.cid || control.tid);
+            if (input && control.type !== 'selector') {
+                input.value = value; if (control.type === 'toggle') input.checked = !!value;
+                const number = document.getElementById(control.vid || control.hid);
+                if (number) number.value = value;
+            }
+        }
+    }
+    function restore(value) {
+        if (Array.isArray(value?.params?.particlesphere) && typeof upgradeParticleParams === 'function') {
+            value = M.clone(value);
+            value.params.particlesphere = upgradeParticleParams(value.params.particlesphere);
+        }
+        const next = M.validate(value, catalog());
+        // Validate every value before touching the running composition.
+        for (const n of next.nodes.filter(n => n.kind === 'effect')) {
+            const values = value.params?.[n.id];
+            if (values && (!Array.isArray(values) || values.length !== (FX_PARAM_MAP[n.id] || []).length || values.some((v, i) => typeof v !== typeof FX_PARAM_MAP[n.id][i].g() || (typeof v === 'number' && (!Number.isFinite(v) || Math.abs(v) > 100000)) || (typeof v === 'string' && v.length > 100)))) throw Error('Invalid effect parameters.');
+            values?.forEach((v,i) => {
+                const control = parameterControl(n.id, FX_PARAM_MAP[n.id][i].v);
+                if (control?.type === 'slider' && (v < control.min || v > control.max)) throw Error('Effect parameter is outside its range.');
+                if (control?.type === 'selector' && !control.opts.some(o => o.v === v)) throw Error('Invalid effect option.');
+                if (control?.type === 'color' && !/^#[0-9a-f]{6}$/i.test(v)) throw Error('Invalid effect colour.');
+            });
+            const cfg = value.audio?.[n.id];
+            if (cfg && (!['kick', 'bass', 'vocal', 'hats', 'full'].includes(cfg.band) || !Number.isInteger(cfg.paramIndex) || typeof FX_PARAM_MAP[n.id]?.[cfg.paramIndex]?.g() !== 'number' || ['sensitivity','threshold','release'].some(k => !Number.isFinite(cfg[k]) || cfg[k] < 0 || cfg[k] > 100))) throw Error('Invalid audio connection.');
+        }
+        for (const id of activeEffects) disconnectAudio(id);
+        activeEffects.clear(); hiddenEffects.clear();
+        for (const n of next.nodes.filter(n => n.kind === 'effect')) {
+            activeEffects.add(n.id); if (n.bypass) hiddenEffects.add(n.id);
+            value.params?.[n.id]?.forEach((v, i) => FX_PARAM_MAP[n.id][i].s(v));
+            if (value.audio?.[n.id]) Object.assign(_ensureFxAudioSync(n.id), value.audio[n.id], { enabled: true, _baseValue: null });
+            syncControls(n.id); syncFxAudioSyncUI(n.id);
+        }
+        graph = next; enabled = true; revision++; refresh(); _saveFxAudioSync(); save();
+    }
+    function save() { try { localStorage.setItem('hod-patch-v1', JSON.stringify(snapshot())); } catch (_) { /* Export remains available when browser storage is full. */ } }
+    return { activate, isActive: () => enabled, render, sync, graph: () => graph, revision: () => revision, controlValue, catalog, label, add, remove, bypass, audio, disconnectAudio, setGraph, snapshot, restore, save };
+})();
+window.HODPatch = HODPatch;

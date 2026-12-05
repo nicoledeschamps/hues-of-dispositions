@@ -1,0 +1,187 @@
+/* Responsive menu layout. Keep navigation separate from transport controls. */
+#top-bar,
+#top-bar *,
+.panel,
+.guide-rail,
+.section-intro,
+.onboarding-overlay {
+    box-sizing: border-box;
+}
+
+#top-bar .tb-section-nav {
+    min-width: 0;
+    flex-wrap: nowrap;
+}
+
+#top-bar .section-tab {
+    border-radius: 8px;
+    box-shadow: none;
+    flex-shrink: 0;
+}
+
+#top-bar .tb-transport-group,
+#top-bar .tb-record-group {
+    background: transparent;
+    border-color: transparent;
+    box-shadow: none;
+    padding: 0;
+}
+
+#top-bar button:focus-visible,
+.sheet-section-tabs button:focus-visible {
+    outline: 2px solid var(--color-accent-light);
+    outline-offset: 2px;
+}
+
+.section-intro { max-width: 560px; }
+
+/* An open drawer owns the foreground, including its close control. */
+body:has(.panel.drawer-open) .section-intro {
+    opacity: 0;
+    visibility: hidden;
+    pointer-events: none;
+}
+
+.panel .title-row {
+    flex-wrap: wrap;
+    gap: 8px;
+    align-items: center;
+}
+
+.panel .title-row h1 { flex: 1 0 100%; }
+
+@media (max-width: 1280px) {
+    .guide-rail {
+        left: auto;
+        right: 16px;
+        bottom: 16px;
+        width: min(360px, calc(100% - 32px));
+        max-height: min(36dvh, 300px);
+        border-radius: 16px;
+    }
+}
+
+/* Two rows prevent the brand, six sections and transport from competing. */
+@media (min-width: 601px) and (max-width: 1600px) {
+    :root { --topbar-h: 104px; }
+
+    #top-bar {
+        display: grid;
+        grid-template-columns: auto minmax(0, 1fr) auto auto;
+        grid-template-rows: 52px 52px;
+        gap: 0 10px;
+        height: calc(var(--topbar-h) + env(safe-area-inset-top, 0px));
+    }
+
+    #top-bar .tb-brand { grid-column: 1 / 3; grid-row: 1; }
+    #top-bar .tb-actions { grid-column: 3; grid-row: 1; }
+    #top-bar .tb-section-nav {
+        grid-column: 1 / -1;
+        grid-row: 2;
+        justify-content: flex-start;
+        gap: 6px;
+        overflow-x: auto;
+        padding: 4px 2px;
+        border-top: 1px solid var(--color-border);
+        scrollbar-width: thin;
+    }
+
+    #top-bar .section-tab {
+        flex: 1 0 auto;
+        justify-content: center;
+        min-height: 40px;
+        padding: 8px 10px;
+        font-size: 10px;
+        letter-spacing: 0.02em;
+    }
+
+    #top-bar .section-tab .tab-label-full { display: inline; }
+    #top-bar .section-tab .tab-label-short { display: none; }
+    #top-bar .section-tab .tab-icon { display: none; }
+    #top-bar #tb-source,
+    #top-bar #tb-mode,
+    #top-bar #tb-tour-btn,
+    #top-bar #tb-replay-intro-btn { display: none; }
+}
+
+@media (min-width: 601px) and (max-width: 900px) {
+    #top-bar #drawer-toggle-left { grid-column: 1; grid-row: 1; }
+    #top-bar .tb-brand { grid-column: 2; }
+    #top-bar #drawer-toggle-right { grid-column: 4; grid-row: 1; }
+}
+
+@media (max-width: 900px) {
+    .panel {
+        box-sizing: border-box;
+        height: calc(100dvh - var(--topbar-h) - env(safe-area-inset-top, 0px));
+        max-height: calc(100dvh - var(--topbar-h) - env(safe-area-inset-top, 0px));
+    }
+
+    .panel > .panel-close-btn {
+        position: absolute;
+        top: 12px;
+        right: 12px;
+        margin: 0;
+        z-index: 3;
+    }
+
+    .panel > .header-section {
+        min-height: 52px;
+        padding-right: 52px;
+        justify-content: center;
+    }
+
+    .panel .title-row {
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 8px;
+    }
+
+    .guide-rail {
+        left: 12px;
+        right: 12px;
+        bottom: 12px;
+        width: auto;
+        max-height: min(36dvh, 300px);
+        border-radius: 16px;
+    }
+
+    .section-intro { width: calc(100% - 24px); }
+    .section-intro__dismiss { flex-shrink: 0; }
+}
+
+@media (max-width: 600px) {
+    #top-bar { justify-content: space-between; }
+    #top-bar .tb-actions { gap: 8px; }
+    #top-bar .tb-btn { min-width: 40px; min-height: 40px; }
+
+    .panel > .header-section { padding-right: 0; }
+    .panel { max-height: 85dvh; }
+
+    .sheet-section-tabs { box-sizing: border-box; }
+    .sheet-section-tabs .section-tab {
+        flex-direction: column;
+        gap: 4px;
+        min-width: 0;
+        min-height: 48px;
+        border-radius: 8px;
+    }
+
+    .sheet-section-tabs .section-tab .tab-label-short {
+        display: inline;
+        font-size: 9px;
+        letter-spacing: 0;
+    }
+
+    .guide-rail { bottom: 92px; }
+}
+
+/* Keep the intro's exit reachable before the stacked cards on small screens. */
+@media (max-width: 700px) {
+    .onboarding-overlay { padding: 24px 16px; align-items: start; }
+    .onboarding-shell { gap: 16px; }
+    .onboarding-shell > :last-child { grid-row: 2; }
+    .onboarding-skip { min-height: 40px; margin: 0 auto; }
+    .onboarding-hero h1 { font-size: clamp(24px, 6vw, 36px); }
+    .onboarding-card.is-locked { opacity: 0.65; }
+}
