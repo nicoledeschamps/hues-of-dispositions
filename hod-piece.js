@@ -67,14 +67,28 @@
         recording = true; region.classList.add('is-recording');
         const label = region.querySelector('.tl-piece-label'), btn = region.querySelector('.tl-piece-rec');
         btn.disabled = true;
+        // Start through the app's own play button so its state (and the song) follow, then line the song
+        // up with the piece's start. The piece ends by video time, so a slow frame can't cut it short.
+        if (videoEl.elt.paused && typeof togglePlay === 'function') togglePlay();
         videoEl.time(from);
-        if (videoEl.elt.paused) videoEl.elt.play().catch(() => {});
-        // let the seek land before the first frame is captured
-        setTimeout(() => {
+        const alignSong = () => {
+            if (typeof audioElement === 'undefined' || !audioElement || typeof audioLoaded === 'undefined' || !audioLoaded) return;
+            const at = typeof getAudioTimeForVideo === 'function' ? getAudioTimeForVideo(from) : from;
+            if (at < 0) return;
+            audioElement.currentTime = at;
+            if (audioElement.paused) audioElement.play().then(() => { audioPlaying = true; }).catch(() => {});
+        };
+        let begun = false;
+        const begin = () => {
+            if (begun) return; begun = true;
+            alignSong();
             startRecording();
             const began = performance.now();
             const tick = () => {
-                const done = (performance.now() - began) / 1000;
+                const byVideo = videoEl.elt.currentTime - from;
+                const byClock = (performance.now() - began) / 1000;
+                // video time is the truth; the clock is a backstop if the video stalls or loops
+                const done = byVideo >= 0 && byVideo < len + 1 ? Math.max(byVideo, byClock - 1) : byClock;
                 label.textContent = `recording · ${fmt(Math.max(0, len - done))}s`;
                 if (done >= len) {
                     stopRecording();
@@ -87,7 +101,10 @@
                 requestAnimationFrame(tick);
             };
             requestAnimationFrame(tick);
-        }, 250);
+        };
+        // let the seek land before the first frame is captured
+        videoEl.elt.addEventListener('seeked', begin, { once: true });
+        setTimeout(begin, 600);
     }
 
     const css = document.createElement('style');
