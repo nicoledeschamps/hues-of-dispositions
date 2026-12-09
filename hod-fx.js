@@ -2035,21 +2035,6 @@ function applyCRT() {
         }
     }
 
-    // Draw-phase: scanlines + glow + curvature vignette
-    push();
-    drawingContext.save();
-    drawingContext.beginPath();
-    drawingContext.rect(videoX, videoY, videoW, videoH);
-    drawingContext.clip();
-
-    // Scanlines
-    let scanWeight = crtScanWeight;
-    let lineH = Math.max(2, scanWeight + 1);
-    drawingContext.fillStyle = `rgba(0,0,0,${0.15 * scanWeight})`;
-    for (let y = videoY; y < videoY + videoH; y += lineH) {
-        drawingContext.fillRect(videoX, y, videoW, Math.max(1, scanWeight * 0.5));
-    }
-
     // Phosphor patterns — applied directly to pixel buffer for performance
     if (crtPhosphor !== 'none') {
         let phStr = crtGlow / 100;
@@ -2084,22 +2069,37 @@ function applyCRT() {
         }
     }
 
-    // Barrel curvature vignette
-    if (crtCurvature > 5) {
-        let curv = crtCurvature / 100;
-        let grad = drawingContext.createRadialGradient(
-            videoX + videoW/2, videoY + videoH/2, Math.min(videoW, videoH) * 0.3,
-            videoX + videoW/2, videoY + videoH/2, Math.max(videoW, videoH) * (0.55 + curv * 0.2)
-        );
-        grad.addColorStop(0, 'rgba(0,0,0,0)');
-        grad.addColorStop(0.7, `rgba(0,0,0,${curv * 0.3})`);
-        grad.addColorStop(1, `rgba(0,0,0,${curv * 0.8})`);
-        drawingContext.fillStyle = grad;
-        drawingContext.fillRect(videoX, videoY, videoW, videoH);
+    // Scanlines + curvature corner darkening. These used to be drawn on the canvas, but this runs between
+    // loadPixels() and updatePixels(), so updatePixels() wiped them and they never showed. Written into the
+    // pixel buffer instead, same sizes and strengths as the old drawing (and as the GPU version's corners).
+    let scanWeight = crtScanWeight;
+    let lineH = Math.max(2, scanWeight + 1), lineOn = Math.max(1, scanWeight * 0.5);
+    let scanMul = 1 - Math.min(1, 0.15 * scanWeight);
+    let curv = crtCurvature > 5 ? crtCurvature / 100 : 0;
+    if (scanWeight > 0 || curv > 0) {
+        let cx = (sx + ex) / 2, cy = (sy + ey) / 2;
+        let inner = Math.min(ex - sx, ey - sy) * 0.3;
+        let outer = Math.max(ex - sx, ey - sy) * (0.55 + curv * 0.2);
+        let span = Math.max(1, outer - inner);
+        for (let y = sy; y < ey; y++) {
+            let rowMul = (scanWeight > 0 && ((y - sy) / d) % lineH < lineOn) ? scanMul : 1;
+            let dy = y - cy;
+            for (let x = sx; x < ex; x++) {
+                let m = rowMul;
+                if (curv > 0) {
+                    let dx = x - cx;
+                    let t = (Math.sqrt(dx * dx + dy * dy) - inner) / span;
+                    if (t > 0) {
+                        t = Math.min(1, t);
+                        m *= 1 - (t < 0.7 ? (t / 0.7) * curv * 0.3 : curv * 0.3 + (t - 0.7) / 0.3 * curv * 0.5);
+                    }
+                }
+                if (m === 1) continue;
+                let idx = (x + y * totalW) * 4;
+                pixels[idx] = pixels[idx] * m; pixels[idx+1] = pixels[idx+1] * m; pixels[idx+2] = pixels[idx+2] * m;
+            }
+        }
     }
-
-    drawingContext.restore();
-    pop();
 }
 
 // ---------------------------------------------------------------------------
@@ -3912,15 +3912,15 @@ function applyBlurSharp() {
                 }
             }
             let idx = (x + y * totalW) * 4;
-            if (amount > 0) {
-                // Blur: replace with average
-                let t = amount / 100;
+            if (amount < 0) {
+                // Blur (negative, same as the GPU version and the Dreamy / Ink Wash presets): replace with average
+                let t = -amount / 100;
                 pixels[idx]   = Math.round(original[idx]*(1-t) + (sr/cnt)*t);
                 pixels[idx+1] = Math.round(original[idx+1]*(1-t) + (sg/cnt)*t);
                 pixels[idx+2] = Math.round(original[idx+2]*(1-t) + (sb/cnt)*t);
             } else {
-                // Sharpen: unsharp mask
-                let t = -amount / 100;
+                // Sharpen (positive): unsharp mask
+                let t = amount / 100;
                 pixels[idx]   = Math.min(255, Math.max(0, Math.round(original[idx] + (original[idx] - sr/cnt) * t * 3)));
                 pixels[idx+1] = Math.min(255, Math.max(0, Math.round(original[idx+1] + (original[idx+1] - sg/cnt) * t * 3)));
                 pixels[idx+2] = Math.min(255, Math.max(0, Math.round(original[idx+2] + (original[idx+2] - sb/cnt) * t * 3)));

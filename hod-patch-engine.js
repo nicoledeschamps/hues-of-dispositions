@@ -9,8 +9,9 @@ const HODPatch = (() => {
     function refresh() {
         for (const fn of [updateEffectCardStates, updateFxOnButton, updateDropdownMarkers, updatePostProcessList, updateCardHighlights]) fn();
     }
-    function sync() {
-        if (!enabled) return;
+    // force: lay out the current stack for the Patch view without letting Patch take over the order
+    function sync(force) {
+        if (!enabled && !force) return;
         const members = () => graph.nodes.filter(n => n.kind === 'effect').map(n => n.id).sort().join(' ');
         const before = members();
         for (const node of [...graph.nodes]) if (node.kind === 'effect' && !activeEffects.has(node.id)) graph = M.remove(graph, node.id);
@@ -21,6 +22,9 @@ const HODPatch = (() => {
         for (const n of graph.nodes) if (n.kind === 'effect') n.bypass = hiddenEffects.has(n.id);
     }
     function activate() { if (!enabled) { enabled = true; sync(); revision++; } }
+    // Back to the normal effect stack. The patch layout is kept; wiring something in Patch uses it again.
+    function deactivate() { if (enabled) { enabled = false; revision++; } }
+    function preview() { sync(true); }
     function setGraph(next) { graph = M.validate(next, catalog()); enabled = true; revision++; save(); }
     function add(id) { if (!catalog().includes(id)) return; activate(); activeEffects.add(id); hiddenEffects.delete(id); graph = M.insert(graph, id); refresh(); revision++; save(); }
     function remove(id) { graph = M.remove(graph, id); activeEffects.delete(id); hiddenEffects.delete(id); disconnectAudio(id); refresh(); revision++; save(); }
@@ -132,6 +136,6 @@ const HODPatch = (() => {
         graph = next; enabled = true; revision++; refresh(); _saveFxAudioSync(); save();
     }
     function save() { try { localStorage.setItem('hod-patch-v1', JSON.stringify(snapshot())); } catch (_) { /* Export remains available when browser storage is full. */ } }
-    return { activate, isActive: () => enabled, render, sync, graph: () => graph, revision: () => revision, controlValue, catalog, label, add, remove, bypass, audio, disconnectAudio, setGraph, snapshot, restore, save };
+    return { activate, deactivate, preview, isActive: () => enabled, render, sync, graph: () => graph, revision: () => revision, controlValue, catalog, label, add, remove, bypass, audio, disconnectAudio, setGraph, snapshot, restore, save };
 })();
 window.HODPatch = HODPatch;

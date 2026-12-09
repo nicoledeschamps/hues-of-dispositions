@@ -25,6 +25,20 @@ void main() {
     fragColor = texture(u_texture, v_texCoord);
 }`;
 
+// Where the video sits inside the canvas, in texture coords (x, y from the bottom, w, h). The canvas is
+// bigger than the video (portrait clips are pillarboxed, short clips sit at the top), so lens-style
+// effects use this to centre on the video and to keep their samples inside it. Set by _renderPass.
+const VIDEO_RECT_GLSL = `
+uniform vec4 u_videoRect;
+vec4 vrRect() { return (u_videoRect.z > 0.0 && u_videoRect.w > 0.0) ? u_videoRect : vec4(0.0, 0.0, 1.0, 1.0); }
+vec2 vrToLocal(vec2 uv) { vec4 r = vrRect(); return (uv - r.xy) / r.zw; }
+vec2 vrToCanvas(vec2 l) { vec4 r = vrRect(); return r.xy + l * r.zw; }
+vec2 vrClamp(vec2 uv, vec2 res) {
+    vec4 r = vrRect(); vec2 h = 0.5 / res;
+    return clamp(uv, max(r.xy, vec2(0.0)) + h, min(r.xy + r.zw, vec2(1.0)) - h);
+}
+`;
+
 
 // ═══════════════════════════════════════════════════════════════
 // GLSL Fragment Shaders — 20 GPU Effects
@@ -157,21 +171,18 @@ uniform float u_glow;
 uniform float u_curvature;
 uniform float u_opacity;
 out vec4 fragColor;
+${VIDEO_RECT_GLSL}
 float hash(vec2 p) { return fract(sin(dot(p, vec2(12.9898,78.233)))*43758.5453); }
 void main() {
     vec4 orig = texture(u_texture, v_texCoord);
+    vec2 lv = vrToLocal(v_texCoord); // position inside the video, 0..1
     vec2 uv = v_texCoord;
-    if (u_curvature > 0.05) {
-        vec2 cc = uv - 0.5;
-        uv = 0.5 + cc * (1.0 + dot(cc,cc) * u_curvature * 0.8);
-        if (uv.x<0.0||uv.x>1.0||uv.y<0.0||uv.y>1.0) { fragColor = vec4(0,0,0,1); return; }
-    }
     vec2 texel = 1.0 / u_resolution;
     float chrOff = u_chroma * texel.x;
     vec3 col = vec3(
-        texture(u_texture, vec2(uv.x+chrOff, uv.y)).r,
+        texture(u_texture, vrClamp(vec2(uv.x+chrOff, uv.y), u_resolution)).r,
         texture(u_texture, uv).g,
-        texture(u_texture, vec2(uv.x-chrOff, uv.y)).b);
+        texture(u_texture, vrClamp(vec2(uv.x-chrOff, uv.y), u_resolution)).b);
     if (u_scanWeight > 0.0) {
         float sl = sin(uv.y * u_resolution.y * 3.14159) * 0.5 + 0.5;
         col *= 1.0 - (1.0-sl) * u_scanWeight * 0.3;
@@ -200,13 +211,16 @@ void main() {
     }
     // Warm CRT color temperature
     col *= vec3(1.02, 1.0, 0.96);
-    // Edge darkening from curvature
+    // Curvature darkens the corners (same ring as the CPU version) instead of cutting them to black
     if (u_curvature > 0.05) {
-        vec2 edge = smoothstep(vec2(0.0), vec2(0.05), uv) * smoothstep(vec2(0.0), vec2(0.05), 1.0 - uv);
-        float edgeDark = edge.x * edge.y;
-        float dist = length(uv - 0.5) * 2.0;
-        edgeDark *= 1.0 - dist * dist * u_curvature * 0.3;
-        col *= clamp(edgeDark, 0.0, 1.0);
+        vec2 vpx = vrRect().zw * u_resolution;
+        float dist = length((lv - 0.5) * vpx);
+        float inner = min(vpx.x, vpx.y) * 0.3;
+        float outer = max(vpx.x, vpx.y) * (0.55 + u_curvature * 0.2);
+        float t = clamp((dist - inner) / max(outer - inner, 1.0), 0.0, 1.0);
+        float dark = t < 0.7 ? (t / 0.7) * u_curvature * 0.3
+                             : mix(u_curvature * 0.3, u_curvature * 0.8, (t - 0.7) / 0.3);
+        col *= 1.0 - dark;
     }
     fragColor = vec4(mix(orig.rgb, clamp(col,0.0,1.0), u_opacity), 1.0);
 }`;
@@ -220,18 +234,20 @@ uniform float u_intensity;
 uniform float u_radius;
 uniform vec3 u_color;
 uniform float u_opacity;
+uniform vec2 u_resolution;
 out vec4 fragColor;
+${VIDEO_RECT_GLSL}
 void main() {
     vec4 orig = texture(u_texture, v_texCoord);
-    // Asymmetric: slightly stronger at bottom (like real lens)
-    vec2 center = vec2(0.5, 0.52);
-    vec2 d = v_texCoord - center;
-    d.y *= 0.9;
-    float dist = length(d) * 2.0;
-    // Smoother power curve falloff
-    float vig = 1.0 - pow(dist * u_intensity, 2.5);
-    vig = smoothstep(0.0, 1.0, vig);
-    vec3 result = mix(u_color, orig.rgb, clamp(vig, 0.0, 1.0));
+    // Same ring as the CPU version: clear inside maxDim*radius*0.4, fading linearly to the colour at
+    // u_intensity strength by maxDim*map(radius, 0.2..1, 0.45..0.85), measured in pixels from the video's centre.
+    vec2 vpx = vrRect().zw * u_resolution;
+    float dist = length((vrToLocal(v_texCoord) - 0.5) * vpx);
+    float maxDim = max(vpx.x, vpx.y);
+    float inner = maxDim * u_radius * 0.4;
+    float outer = maxDim * (0.45 + (u_radius - 0.2) * 0.5);
+    float a = u_intensity * clamp((dist - inner) / max(outer - inner, 1.0), 0.0, 1.0);
+    vec3 result = mix(orig.rgb, u_color, a);
     fragColor = vec4(mix(orig.rgb, result, u_opacity), 1.0);
 }`;
 
@@ -992,12 +1008,13 @@ uniform float u_angle;
 uniform float u_radius;
 uniform float u_opacity;
 out vec4 fragColor;
+${VIDEO_RECT_GLSL}
 void main() {
     vec4 orig = texture(u_texture, v_texCoord);
-    vec2 center = vec2(0.5);
-    vec2 delta = v_texCoord - center;
-    vec2 aspect = vec2(1.0, u_resolution.y / u_resolution.x);
-    float dist = length(delta * aspect) * 2.0;
+    // Work in pixels around the video's centre; radius is a share of the video's shorter side (like the CPU version)
+    vec2 vpx = vrRect().zw * u_resolution;
+    vec2 delta = (vrToLocal(v_texCoord) - 0.5) * vpx;
+    float dist = length(delta) / (0.5 * min(vpx.x, vpx.y));
     float radius = u_radius;
     vec2 uv = v_texCoord;
     if (dist < radius) {
@@ -1005,7 +1022,7 @@ void main() {
         float theta = pct * pct * u_angle;
         float s = sin(theta), c = cos(theta);
         delta = vec2(delta.x * c - delta.y * s, delta.x * s + delta.y * c);
-        uv = clamp(center + delta, 0.0, 1.0);
+        uv = vrClamp(vrToCanvas(delta / vpx + 0.5), u_resolution);
     }
     vec3 result = texture(u_texture, uv).rgb;
     fragColor = vec4(mix(orig.rgb, result, u_opacity), 1.0);
@@ -1024,16 +1041,18 @@ uniform float u_speed;
 uniform float u_damping;
 uniform float u_opacity;
 out vec4 fragColor;
+${VIDEO_RECT_GLSL}
 void main() {
     vec4 orig = texture(u_texture, v_texCoord);
-    vec2 center = vec2(0.5);
-    vec2 delta = v_texCoord - center;
-    float dist = length(delta * u_resolution);
-    float maxR = length(u_resolution) * 0.5;
+    // Rings spread from the video's centre, measured in pixels so they stay round on any clip shape
+    vec2 vpx = vrRect().zw * u_resolution;
+    vec2 delta = (vrToLocal(v_texCoord) - 0.5) * vpx;
+    float dist = length(delta);
+    float maxR = length(vpx) * 0.5;
     float dampFactor = u_damping > 0.0 ? exp(-dist / maxR * u_damping * 3.0) : 1.0;
-    float wave = sin(dist * u_frequency * 0.05 - u_time * u_speed * 0.1) * u_amplitude * 0.3 / u_resolution.x * dampFactor;
+    float wave = sin(dist * u_frequency * 0.05 - u_time * u_speed * 0.1) * u_amplitude * 0.3 * dampFactor;
     vec2 dir = normalize(delta + 0.0001);
-    vec2 uv = clamp(v_texCoord + dir * wave, 0.0, 1.0);
+    vec2 uv = vrClamp(v_texCoord + dir * wave / u_resolution, u_resolution);
     vec3 result = texture(u_texture, uv).rgb;
     fragColor = vec4(mix(orig.rgb, result, u_opacity), 1.0);
 }`;
@@ -1130,7 +1149,9 @@ uniform float u_intensity;   // 0-1
 uniform float u_mode;        // 0=barrel,1=pincushion,2=fisheye,3=squeeze,4=mustache
 uniform float u_fringe;      // chromatic fringe amount 0-1
 uniform float u_opacity;
+uniform vec2 u_resolution;
 out vec4 fragColor;
+${VIDEO_RECT_GLSL}
 
 vec2 distort(vec2 uv, float k) {
     vec2 centered = uv - 0.5;
@@ -1161,21 +1182,23 @@ vec2 distort(vec2 uv, float k) {
 void main() {
     vec4 orig = texture(u_texture, v_texCoord);
     float k = u_intensity * 2.0;
+    // Bend around the video's centre, not the canvas's, and never sample the bars beside it
+    vec2 lv = vrToLocal(v_texCoord);
 
     if (u_fringe > 0.01) {
         // Chromatic fringe: offset R and B channels slightly
         float fk = u_fringe * 0.15;
-        vec2 uvR = distort(v_texCoord, k * (1.0 + fk));
-        vec2 uvG = distort(v_texCoord, k);
-        vec2 uvB = distort(v_texCoord, k * (1.0 - fk));
-        float r = texture(u_texture, clamp(uvR, 0.0, 1.0)).r;
-        float g = texture(u_texture, clamp(uvG, 0.0, 1.0)).g;
-        float b = texture(u_texture, clamp(uvB, 0.0, 1.0)).b;
+        vec2 uvR = vrToCanvas(distort(lv, k * (1.0 + fk)));
+        vec2 uvG = vrToCanvas(distort(lv, k));
+        vec2 uvB = vrToCanvas(distort(lv, k * (1.0 - fk)));
+        float r = texture(u_texture, vrClamp(uvR, u_resolution)).r;
+        float g = texture(u_texture, vrClamp(uvG, u_resolution)).g;
+        float b = texture(u_texture, vrClamp(uvB, u_resolution)).b;
         vec3 result = vec3(r, g, b);
         fragColor = vec4(mix(orig.rgb, result, u_opacity), 1.0);
     } else {
-        vec2 uv = distort(v_texCoord, k);
-        vec4 result = texture(u_texture, clamp(uv, 0.0, 1.0));
+        vec2 uv = vrToCanvas(distort(lv, k));
+        vec4 result = texture(u_texture, vrClamp(uv, u_resolution));
         fragColor = vec4(mix(orig.rgb, result.rgb, u_opacity), 1.0);
     }
 }`;
@@ -1394,15 +1417,22 @@ uniform sampler2D u_texture;
 uniform float u_segments;
 uniform float u_rotation;
 uniform float u_opacity;
+uniform vec2 u_resolution;
 out vec4 fragColor;
+${VIDEO_RECT_GLSL}
 void main() {
-    vec2 uv = v_texCoord - 0.5;
-    float angle = atan(uv.y, uv.x) + u_rotation;
-    float r = length(uv);
+    // Mirror around the video's centre in pixels (true angles on any clip shape)
+    vec2 vpx = vrRect().zw * u_resolution;
+    vec2 p = (vrToLocal(v_texCoord) - 0.5) * vpx;
+    float angle = atan(p.y, p.x) + u_rotation;
+    float r = length(p);
     float segAngle = 6.28318530718 / max(u_segments, 2.0);
     angle = mod(angle + segAngle * 100.0, segAngle);
     if (angle > segAngle * 0.5) angle = segAngle - angle;
-    vec2 kaleidUV = clamp(vec2(cos(angle), sin(angle)) * r + 0.5, 0.0, 1.0);
+    // Points that land past the video's edge fold back in like a mirror, so the corners never go black
+    vec2 l = vec2(cos(angle), sin(angle)) * r / vpx + 0.5;
+    l = 1.0 - abs(mod(l, 2.0) - 1.0);
+    vec2 kaleidUV = vrClamp(vrToCanvas(l), u_resolution);
     vec4 orig = texture(u_texture, v_texCoord);
     vec4 kaleid = texture(u_texture, kaleidUV);
     fragColor = mix(orig, kaleid, u_opacity);
@@ -1564,6 +1594,7 @@ class ShaderFXPipeline {
         this.gl = null;
         this.glCanvas = null;
         this.quadVAO = null;
+        this._videoRect = new Float32Array([0, 0, 1, 1]);
         this.quadVBO = null;
         this.sourceTexture = null;
         this.framebuffers = [null, null];
@@ -1802,6 +1833,8 @@ class ShaderFXPipeline {
             gl.uniform1i(entry.uniforms['u_texture'].location, 0);
         if (entry.uniforms['u_resolution'])
             gl.uniform2f(entry.uniforms['u_resolution'].location, this.width, this.height);
+        if (entry.uniforms['u_videoRect'])
+            gl.uniform4fv(entry.uniforms['u_videoRect'].location, this._videoRect);
         if (entry.uniforms['u_time'])
             gl.uniform1f(entry.uniforms['u_time'].location, performance.now() / 1000.0);
         if (entry.uniforms['u_opacity'])
@@ -2005,6 +2038,14 @@ class ShaderFXPipeline {
         gl.activeTexture(gl.TEXTURE0);
     }
 
+    // The video's place in the canvas as texture coords [x, y-from-bottom, w, h] (the source is uploaded
+    // flipped, so y counts up from the bottom). Whole canvas when there is no video yet.
+    _computeVideoRect() {
+        const full = new Float32Array([0, 0, 1, 1]);
+        if (typeof videoX === 'undefined' || typeof width === 'undefined' || !(videoW > 0) || !(videoH > 0) || !(width > 0) || !(height > 0)) return full;
+        return new Float32Array([videoX / width, 1 - (videoY + videoH) / height, videoW / width, videoH / height]);
+    }
+
     process(sourceCanvas) {
         if (!this.ready || !this.enabled) return;
         const gl = this.gl;
@@ -2013,6 +2054,8 @@ class ShaderFXPipeline {
 
         if (sourceCanvas.width !== this.width || sourceCanvas.height !== this.height)
             this.resize(sourceCanvas.width, sourceCanvas.height);
+
+        this._videoRect = this._computeVideoRect();
 
         gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, true);
         gl.bindTexture(gl.TEXTURE_2D, this.sourceTexture);
@@ -2387,9 +2430,10 @@ function registerCoreShaderEffects() {
             shaderFX.setUniform('rgbgain','u_gamma',rgbGainGamma);
         }},
         { name:'curve', frag:FRAG_CURVE, sync:()=>{
-            let sign = (curveDirection === 'barrel' || curveDirection === 'fisheye' || curveDirection === 'mustache') ? 1 : -1;
+            // Each mode's formula already bends the right way (same as the CPU version), so the strength goes in
+            // unsigned. A minus sign here used to undo pinch and squeeze (pinch came out as barrel).
             let modeIdx = {barrel:0,pinch:1,fisheye:2,squeeze:3,mustache:4}[curveDirection]||0;
-            shaderFX.setUniform('curve','u_intensity',sign * curveIntensity/100);
+            shaderFX.setUniform('curve','u_intensity',curveIntensity/100);
             shaderFX.setUniform('curve','u_mode',modeIdx);
             shaderFX.setUniform('curve','u_fringe',curveFringe/100);
         }},

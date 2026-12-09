@@ -392,3 +392,22 @@ body { background: #000000; }
 .section-intro.is-visible {
     box-shadow: inset 3px 0 0 var(--orbit-rose);
 }
+
+/* Timeline works with a pen or finger: our own drags, no browser panning.
+   The clip area keeps vertical finger-scroll for its lanes. */
+#tl-track-inner { touch-action: pan-y; }
+#tl-ruler,
+#timeline-container .timeline-segment,
+#timeline-container .seg-handle,
+#tl-resize-handle,
+#tl-song-overview,
+#tl-overview-window,
+.tl-sublane-canvas { touch-action: none; }
+/* Keyboard focus on the clip area: rose ring drawn inside so the edges never clip it. */
+#timeline-container #tl-track-inner:focus { outline: none; }
+#timeline-container #tl-track-inner:focus-visible {
+    outline: 2px solid var(--orbit-rose);
+    outline-offset: -2px;
+    box-shadow: inset 0 0 0 4px rgba(124, 64, 80, 0.35);
+}
+#timeline-container #tl-btn-snap[aria-pressed="false"] { opacity: 0.6; }

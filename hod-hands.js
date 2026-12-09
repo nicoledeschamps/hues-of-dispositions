@@ -8,7 +8,7 @@ let handsEnabled = false;
 let handVizMode = 'skeleton';  // 'skeleton' | 'dots' | 'tips' | 'off'
 let handMaxCount = 2;
 
-const HAND_DETECT_INTERVAL = 3;
+// Search cadence lives in HAND_TRACK_CFG (detectEveryWithHands / detectEveryNoHands).
 const HAND_LANDMARK_SMOOTH = 0.35;
 
 let _handDetectFrame = 0;
@@ -18,6 +18,138 @@ let _handPrevWrist = [];     // Previous wrist positions for velocity
 let _handTrails = [[], []];  // Fingertip trails per hand (array of 5 trail arrays each)
 let _handDetectErrors = 0;
 let _handTrailLength = 30;
+
+// ── HAND TRACKING CORE (pure; unit-tested in tests/hod-hands-tracking.test.cjs) ──
+// Keeps each hand in the same slot across frames, holds a lost hand briefly, and
+// only fires a gesture once the pose has been held. No DOM / p5 / MediaPipe here.
+const HAND_TRACK_CFG = {
+    graceMs: 200,            // a lost hand stays this long before it disappears
+    holdMs: 200,             // a pose must be held this long before its gesture fires
+    maxMatchDist: 0.35,      // normalized palm distance beyond which a detection is a new hand
+    handedConfidence: 0.8,   // handedness only used for matching above this score
+    handedPenalty: 0.25,     // added cost when a confident label disagrees with the slot's label
+    detectEveryWithHands: 3, // frames between searches while a hand is tracked
+    detectEveryNoHands: 4    // frames between searches with no hand in view
+};
+
+function _handPalmCenter(lm) {
+    const idx = [0, 5, 9, 13, 17];
+    let x = 0, y = 0;
+    for (let i = 0; i < idx.length; i++) { x += lm[idx[i]].x; y += lm[idx[i]].y; }
+    return { x: x / 5, y: y / 5 };
+}
+
+// Cost of giving detection `det` to track `trk` (Infinity = not allowed).
+function handMatchCost(trk, det, cfg) {
+    const dx = trk.palm.x - det.palm.x, dy = trk.palm.y - det.palm.y;
+    const d = Math.sqrt(dx * dx + dy * dy);
+    if (d > cfg.maxMatchDist) return Infinity;
+    const confident = trk.handedness && det.handedness && det.handedness !== 'Unknown' &&
+        (det.handedScore || 0) >= cfg.handedConfidence && (trk.handedScore || 0) >= cfg.handedConfidence;
+    return d + (confident && trk.handedness !== det.handedness ? cfg.handedPenalty : 0);
+}
+
+// Best one-to-one assignment of detections to tracks (exhaustive; hands are ≤ 2-4).
+// Returns an array, per detection index, of the matched track index or -1.
+function matchHandsToTracks(tracks, dets, cfg) {
+    cfg = cfg || HAND_TRACK_CFG;
+    const out = new Array(dets.length).fill(-1);
+    let best = null, bestCost = Infinity, bestCount = -1;
+    const used = new Array(tracks.length).fill(false);
+    const cur = new Array(dets.length).fill(-1);
+    (function search(di, cost, count) {
+        if (di === dets.length) {
+            // Prefer more matches, then lower total cost.
+            if (count > bestCount || (count === bestCount && cost < bestCost)) {
+                bestCount = count; bestCost = cost; best = cur.slice();
+            }
+            return;
+        }
+        cur[di] = -1;
+        search(di + 1, cost, count);
+        for (let ti = 0; ti < tracks.length; ti++) {
+            if (used[ti]) continue;
+            const c = handMatchCost(tracks[ti], dets[di], cfg);
+            if (c === Infinity) continue;
+            used[ti] = true; cur[di] = ti;
+            search(di + 1, cost + c, count + 1);
+            used[ti] = false; cur[di] = -1;
+        }
+    })(0, 0, 0);
+    return best || out;
+}
+
+// One tracking step. tracks: [{id, slot, palm, handedness, handedScore, lastSeen, det}]
+// dets: [{palm, handedness, handedScore, ...payload}] (pass [] when nothing was found).
+// Returns { tracks, matched } — tracks sorted by slot; matched[i] = track for dets[i].
+// Unmatched tracks survive `graceMs` after their last sighting (flagged stale).
+function stepHandTracks(tracks, dets, nowMs, nextId, maxHands, cfg) {
+    cfg = cfg || HAND_TRACK_CFG;
+    const assign = matchHandsToTracks(tracks, dets, cfg);
+    const next = [];
+    const matched = new Array(dets.length).fill(null);
+    const takenTrack = new Array(tracks.length).fill(false);
+    for (let di = 0; di < dets.length; di++) {
+        const ti = assign[di];
+        if (ti < 0) continue;
+        takenTrack[ti] = true;
+        const d = dets[di], t = tracks[ti];
+        // Keep a confident label; otherwise adopt the new reading.
+        const keepLabel = (t.handedScore || 0) >= cfg.handedConfidence && (d.handedScore || 0) < cfg.handedConfidence;
+        const nt = Object.assign({}, t, {
+            palm: d.palm, det: d, lastSeen: nowMs, stale: false,
+            handedness: keepLabel ? t.handedness : d.handedness,
+            handedScore: keepLabel ? t.handedScore : (d.handedScore || 0)
+        });
+        next.push(nt); matched[di] = nt;
+    }
+    for (let ti = 0; ti < tracks.length; ti++) {
+        if (takenTrack[ti]) continue;
+        const t = tracks[ti];
+        if (nowMs - t.lastSeen <= cfg.graceMs) next.push(Object.assign({}, t, { stale: true }));
+    }
+    let id = nextId;
+    for (let di = 0; di < dets.length; di++) {
+        if (assign[di] >= 0) continue;
+        if (next.length >= maxHands) break;
+        let slot = 0;
+        while (next.some(t => t.slot === slot)) slot++;
+        const d = dets[di];
+        const nt = { id: id++, slot, palm: d.palm, handedness: d.handedness, handedScore: d.handedScore || 0,
+            lastSeen: nowMs, det: d, stale: false, isNew: true };
+        next.push(nt); matched[di] = nt;
+    }
+    next.sort((a, b) => a.slot - b.slot);
+    return { tracks: next, matched, nextId: id };
+}
+
+// Debounced pose → gesture firing. state: {stable, pending, since, fired}
+// A pose becomes "stable" once seen continuously for holdMs; the gesture fires once
+// per stable hold (brief flickers to another pose don't re-fire it).
+function stepGestureHold(state, pose, nowMs, holdMs) {
+    const s = state ? Object.assign({}, state) : { stable: 'unknown', pending: pose, since: nowMs, fired: false };
+    if (pose !== s.pending) { s.pending = pose; s.since = nowMs; }
+    let fire = false;
+    if (s.pending !== s.stable && nowMs - s.since >= holdMs) {
+        s.stable = s.pending;
+        s.fired = false;
+    }
+    if (s.stable === s.pending && s.stable !== 'unknown' && !s.fired && nowMs - s.since >= holdMs) {
+        s.fired = true; fire = true;
+    }
+    return { state: s, fire, gesture: s.stable };
+}
+
+// Frames to wait between MediaPipe searches.
+function handDetectInterval(trackedCount, cfg) {
+    cfg = cfg || HAND_TRACK_CFG;
+    return trackedCount > 0 ? cfg.detectEveryWithHands : cfg.detectEveryNoHands;
+}
+// ── END HAND TRACKING CORE ──
+
+let _handTracks = [];        // stable hand slots (see stepHandTracks)
+let _handNextId = 1;
+let _gestureHoldState = {};  // track id → stepGestureHold state
 
 // ── Gesture Triggers ─────────────────────────────────────────────
 // Dance-friendly: poses that feel natural in movement, each toggleable
@@ -256,7 +388,9 @@ function detectHands() {
     }
 
     _handDetectFrame++;
-    if (_handDetectFrame < HAND_DETECT_INTERVAL && _handResults.length > 0) return;
+    // Search every 3rd frame while a hand is tracked, every 4th with none in view
+    // (the no-hand case used to search every frame — the most expensive case).
+    if (_handDetectFrame < handDetectInterval(_handTracks.length)) return;
     _handDetectFrame = 0;
 
     if (!_ensureHandCanvas()) return;
@@ -264,81 +398,99 @@ function detectHands() {
     try {
         const ts = performance.now();
         const result = window.mpHandLandmarker.detectForVideo(window._mpHandCanvas, ts);
-
-        if (result && result.landmarks && result.landmarks.length > 0) {
+        const found = !!(result && result.landmarks && result.landmarks.length > 0);
+        if (found) {
             _handDetectErrors = 0;
             if (window.mpHandInitError && window.mpHandInitError.startsWith('Detection failing')) {
                 window.mpHandInitError = null;
             }
-
-            const rawHands = result.landmarks;
-            const worldHands = result.worldLandmarks || [];
-            const handedness = result.handednesses || [];
-
-            // EMA smoothing
-            if (_handSmoothed.length === rawHands.length) {
-                for (let hi = 0; hi < rawHands.length; hi++) {
-                    const raw = rawHands[hi];
-                    const sm = _handSmoothed[hi];
-                    if (sm.length === raw.length) {
-                        for (let li = 0; li < raw.length; li++) {
-                            sm[li] = {
-                                x: sm[li].x * HAND_LANDMARK_SMOOTH + raw[li].x * (1 - HAND_LANDMARK_SMOOTH),
-                                y: sm[li].y * HAND_LANDMARK_SMOOTH + raw[li].y * (1 - HAND_LANDMARK_SMOOTH),
-                                z: sm[li].z * HAND_LANDMARK_SMOOTH + raw[li].z * (1 - HAND_LANDMARK_SMOOTH)
-                            };
-                        }
-                    } else {
-                        _handSmoothed[hi] = raw.map(l => ({ x: l.x, y: l.y, z: l.z }));
-                    }
-                }
-            } else {
-                _handSmoothed = rawHands.map(hand =>
-                    hand.map(l => ({ x: l.x, y: l.y, z: l.z }))
-                );
-            }
-
-            // Build hand data objects
-            _handResults = [];
-            for (let hi = 0; hi < _handSmoothed.length; hi++) {
-                const lm = _handSmoothed[hi];
-                const wlm = worldHands[hi] || null;
-                const handed = (handedness[hi] && handedness[hi][0])
-                    ? handedness[hi][0].categoryName
-                    : 'Unknown';
-
-                const handData = {
-                    landmarks: lm,
-                    worldLandmarks: wlm,
-                    handedness: handed,
-                    pinchDistance: 0,
-                    palmCenter: { x: 0, y: 0 },
-                    palmCenterWorld: null,
-                    palmNormal: null,
-                    velocity: { x: 0, y: 0, magnitude: 0 },
-                    fingerStates: [false, false, false, false, false],
-                    gesture: 'unknown'
-                };
-
-                computeHandDerived(handData, hi);
-                _handResults.push(handData);
-            }
-        } else {
-            // No hands detected — clear results
-            _handResults = [];
-            _handSmoothed = [];
         }
+        _applyHandDetections(found ? result : null, ts);
     } catch (e) {
         _handDetectErrors++;
         if (_handDetectErrors <= 5 || _handDetectErrors % 30 === 0) {
             console.warn('[HandTrack] Detection error #' + _handDetectErrors + ':', e.message || e);
         }
         if (_handDetectErrors >= 10) {
-            _handResults = [];
-            _handSmoothed = [];
+            _resetHandTracking();
             window.mpHandInitError = 'Detection failing: ' + (e.message || 'unknown error');
         }
     }
+}
+
+function _resetHandTracking() {
+    _handResults = [];
+    _handSmoothed = [];
+    _handTracks = [];
+    _gestureHoldState = {};
+}
+
+// Match this search's hands to the stable slots, smooth per slot, and rebuild
+// _handResults (dense, ordered by slot). result=null means nothing was found.
+function _applyHandDetections(result, nowMs) {
+    const rawHands = result ? result.landmarks : [];
+    const worldHands = (result && result.worldLandmarks) || [];
+    const handedness = (result && result.handednesses) || [];
+    const dets = [];
+    for (let hi = 0; hi < rawHands.length; hi++) {
+        const raw = rawHands[hi];
+        if (!raw || raw.length < 21) continue;
+        const cat = handedness[hi] && handedness[hi][0];
+        dets.push({
+            raw, world: worldHands[hi] || null, palm: _handPalmCenter(raw),
+            handedness: cat ? cat.categoryName : 'Unknown',
+            handedScore: cat && typeof cat.score === 'number' ? cat.score : 0
+        });
+    }
+    const maxHands = Math.max(1, handMaxCount || 2);
+    const step = stepHandTracks(_handTracks, dets, nowMs, _handNextId, maxHands);
+    _handNextId = step.nextId;
+
+    const tracks = step.tracks.map(t => {
+        if (t.stale) {
+            // Lost this search — hold the last pose briefly, but don't keep moving it.
+            const hd = t.handData ? Object.assign({}, t.handData, {
+                velocity: { x: 0, y: 0, magnitude: 0 }, stale: true
+            }) : null;
+            return Object.assign({}, t, { handData: hd });
+        }
+        const d = t.det;
+        let sm;
+        if (t.isNew || !t.smoothed || t.smoothed.length !== d.raw.length) {
+            // New occupant of this slot: forget the previous hand's motion history.
+            _handPrevWrist[t.slot] = null;
+            _handPrevVelocity[t.slot] = null;
+            if (_palmHistory[t.slot]) _palmHistReset(t.slot);
+            sm = d.raw.map(l => ({ x: l.x, y: l.y, z: l.z }));
+        } else {
+            const k = HAND_LANDMARK_SMOOTH;
+            sm = d.raw.map((l, li) => {
+                const p = t.smoothed[li];
+                return { x: p.x * k + l.x * (1 - k), y: p.y * k + l.y * (1 - k), z: p.z * k + l.z * (1 - k) };
+            });
+        }
+        const handData = {
+            landmarks: sm,
+            worldLandmarks: d.world,
+            handedness: t.handedness,
+            pinchDistance: 0,
+            palmCenter: { x: 0, y: 0 },
+            palmCenterWorld: null,
+            palmNormal: null,
+            velocity: { x: 0, y: 0, magnitude: 0 },
+            fingerStates: [false, false, false, false, false],
+            gesture: 'unknown',
+            trackId: t.id,
+            slot: t.slot,
+            stale: false
+        };
+        computeHandDerived(handData, t.slot);
+        return Object.assign({}, t, { smoothed: sm, handData, det: null, isNew: false });
+    });
+
+    _handTracks = tracks.filter(t => t.handData);
+    _handResults = _handTracks.map(t => t.handData);
+    _handSmoothed = _handTracks.map(t => t.handData.landmarks);
 }
 
 // ── Math helpers (palm geometry) ─────────────────────────────────
@@ -492,16 +644,24 @@ function computeHandDerived(handData, handIndex) {
 function processGestureTriggers() {
     if (!handsEnabled || _handResults.length === 0) return;
 
+    var nowHold = performance.now();
+    var liveIds = {};
     for (var h = 0; h < _handResults.length; h++) {
         var hand = _handResults[h];
-        var gesture = hand.gesture;
+        // Pose must be held ~0.2 s (HAND_TRACK_CFG.holdMs) and fires once per hold.
+        var holdKey = hand.trackId !== undefined ? hand.trackId : 'i' + h;
+        liveIds[holdKey] = true;
+        var held = stepGestureHold(_gestureHoldState[holdKey], hand.gesture, nowHold, HAND_TRACK_CFG.holdMs);
+        _gestureHoldState[holdKey] = held.state;
+        if (!held.fire) continue;
+        var gesture = held.gesture;
         if (gesture === 'unknown') continue;
 
         var triggerCfg = GESTURE_TRIGGERS[gesture];
         if (!triggerCfg || !triggerCfg.enabled) continue;
 
-        // Cooldown check
-        var stateKey = gesture + '_' + h;
+        // Cooldown check (per slot, so a re-acquired hand keeps its cooldown)
+        var stateKey = gesture + '_' + (hand.slot !== undefined ? hand.slot : h);
         var now = Date.now();
         if (_gestureTriggerState[stateKey] && now - _gestureTriggerState[stateKey] < _gestureCooldownMs) continue;
         _gestureTriggerState[stateKey] = now;
@@ -513,6 +673,7 @@ function processGestureTriggers() {
         // Visual feedback toast
         _showGestureToast(triggerCfg.icon || gesture, triggerCfg.label, GESTURE_ACTIONS[action] ? GESTURE_ACTIONS[action].label : action);
     }
+    for (var k in _gestureHoldState) if (!liveIds[k]) delete _gestureHoldState[k];
 }
 
 function _showGestureToast(icon, gestureName, actionName) {
@@ -3911,8 +4072,7 @@ function wireFxHandsSyncListeners() {
                         window.initHandLandmarkerLazy();
                     }
                 } else {
-                    _handResults = [];
-                    _handSmoothed = [];
+                    _resetHandTracking();
                     _handPrevWrist = [];
                     _handTrails = [[], []];
                     // Clear status

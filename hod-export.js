@@ -51,7 +51,73 @@
     };
   }
 
-  const api = { SIZES, QUALITY, outputSize, mimeOrder, pickMime, bitrate, clampFps, makePacer };
+  // ---------- long takes ----------
+  // A take kept in memory can crash the tab (about 1 GB a minute at 4K), so in-memory takes stop by themselves
+  // at MEMORY_LIMIT. Where the browser can write files (Chrome/Edge), the take goes straight to a file instead.
+  const MEMORY_LIMIT = 1.5 * 1024 * 1024 * 1024;
+  const TIMESLICE_MS = 1000;   // the recorder hands over a chunk every second (checked: no dropped frames or seams)
+  const AUDIO_BPS = 128000;
+
+  // How many seconds fit in memory at this video bitrate (an estimate; the real size is checked as chunks arrive).
+  function memorySeconds(videoBps, limit) {
+    const bytesPerSec = ((Number(videoBps) || 0) + AUDIO_BPS) / 8;
+    return Math.max(1, Math.floor((limit || MEMORY_LIMIT) / bytesPerSec));
+  }
+  function aboutTime(sec) {
+    if (sec < 90) return 'about ' + Math.round(sec) + ' s';
+    if (sec < 5400) return 'about ' + Math.round(sec / 60) + ' min';
+    return 'about ' + (sec / 3600).toFixed(1) + ' h';
+  }
+  const mb = (bytes) => (bytes >= 1073741824 ? (bytes / 1073741824).toFixed(1) + ' GB' : (bytes / 1048576).toFixed(1) + ' MB');
+
+  // Where a take's chunks go. With a writable (a file the person picked) each chunk is written to disk in order
+  // and nothing piles up in memory; without one, chunks are kept and onLimit fires once when they pass the limit.
+  // finish() resolves to { blob, bytes, error }: blob only for in-memory takes.
+  function makeTakeSink(opts) {
+    const o = opts || {};
+    const writable = o.writable || null;
+    const limit = o.limit || MEMORY_LIMIT;
+    const chunks = [];
+    let bytes = 0, failed = null, limited = false, done = false;
+    let queue = Promise.resolve();
+    const fail = (e) => { if (!failed) { failed = e || new Error('write failed'); if (o.onError) o.onError(failed); } };
+    return {
+      toFile: !!writable,
+      get bytes() { return bytes; },
+      get error() { return failed; },
+      add(data) {
+        if (!data || !data.size || done || failed) return;
+        bytes += data.size;
+        if (writable) {
+          queue = queue.then(() => (failed ? null : writable.write(data))).catch(fail);
+        } else {
+          chunks.push(data);
+          if (!limited && bytes >= limit) { limited = true; if (o.onLimit) o.onLimit(bytes); }
+        }
+      },
+      async finish(type) {
+        done = true;
+        if (!writable) {
+          const blob = new Blob(chunks, { type: type || 'video/webm' });
+          chunks.length = 0;
+          return { blob, bytes, error: null };
+        }
+        await queue;
+        if (failed) { try { await writable.abort(); } catch (_) { /* already gone */ } return { blob: null, bytes, error: failed }; }
+        try { await writable.close(); } catch (e) { return { blob: null, bytes, error: e }; }
+        return { blob: null, bytes, error: null };
+      },
+    };
+  }
+
+  function takeName(ext, d) {
+    d = d || new Date();
+    const p = (n) => String(n).padStart(2, '0');
+    return `hues-of-dispositions-${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}_${p(d.getHours())}${p(d.getMinutes())}${p(d.getSeconds())}.${ext || 'webm'}`;
+  }
+
+  const api = { SIZES, QUALITY, MEMORY_LIMIT, TIMESLICE_MS, outputSize, mimeOrder, pickMime, bitrate, clampFps, makePacer,
+    memorySeconds, aboutTime, mb, makeTakeSink, takeName };
 
   if (typeof document === 'undefined') { if (typeof module !== 'undefined') module.exports = api; return; }
 
@@ -67,7 +133,25 @@
       format: chosen('export-format-buttons', 'webm'),
       fps: clampFps($('val-export-fps') && $('val-export-fps').value !== '' ? $('val-export-fps').value : ($('slider-export-fps') ? $('slider-export-fps').value : 30)),   // the typed box keeps exact values the slider's steps would round
       quality: chosen('export-quality-buttons', 'high'),
+      toFile: api.canSaveWhileRecording() && !!($('export-to-file') && $('export-to-file').checked),
     };
+  };
+
+  // Chrome and Edge can write a file as it records; Safari and Firefox keep the take in memory.
+  api.canSaveWhileRecording = function () { return typeof window.showSaveFilePicker === 'function' && window.isSecureContext !== false; };
+
+  // Ask where to save the take. Must run straight from the Record click (the picker needs that click).
+  // Resolves to { writable, name, handle }, or null if the person closed the picker.
+  api.openTakeFile = async function (ext) {
+    const type = ext === 'mp4' ? 'video/mp4' : 'video/webm';
+    let handle;
+    try {
+      handle = await window.showSaveFilePicker({ suggestedName: takeName(ext), types: [{ description: ext.toUpperCase() + ' video', accept: { [type]: ['.' + ext] } }] });
+    } catch (e) {
+      if (e && e.name === 'AbortError') return null;
+      throw e;
+    }
+    return { writable: await handle.createWritable(), name: handle.name, handle };
   };
 
   // Record / Stop and Save, everywhere they appear.
@@ -84,6 +168,7 @@
     ['export-res-buttons', 'export-format-buttons', 'export-quality-buttons'].forEach((id) => {
       document.querySelectorAll('#' + id + ' .selector-btn').forEach((b) => { b.disabled = !!recording; });
     });
+    const toFile = $('export-to-file'); if (toFile) toFile.disabled = !!recording;
     const fps = $('slider-export-fps'); if (fps) fps.disabled = !!recording;
     const fpsVal = $('val-export-fps'); if (fpsVal) fpsVal.disabled = !!recording;
   };
@@ -102,6 +187,20 @@
     if (slider && num) {
       slider.addEventListener('input', () => { num.value = slider.value; });
       num.addEventListener('change', () => { const v = clampFps(num.value); num.value = v; slider.value = v; });
+    }
+    // "save to a file while recording": on by default where the browser can do it, hidden where it can't
+    const rec = $('export-record-btn');
+    let toFileRow = $('export-to-file-row');
+    if (rec && !toFileRow) {
+      toFileRow = document.createElement('label');
+      toFileRow.id = 'export-to-file-row'; toFileRow.className = 'checkbox-label hint-text';
+      toFileRow.style.cssText = 'display:flex;gap:6px;align-items:center;margin:8px 0 0';
+      toFileRow.innerHTML = '<input type="checkbox" id="export-to-file" checked> save to a file while recording';
+      rec.insertAdjacentElement('beforebegin', toFileRow);
+    }
+    if (toFileRow) {
+      toFileRow.hidden = !api.canSaveWhileRecording();
+      toFileRow.title = 'You pick the file when you press RECORD. The video is written as it records, so long takes are safe.';
     }
     // a short status line under the Output buttons
     const save = $('export-save-btn');

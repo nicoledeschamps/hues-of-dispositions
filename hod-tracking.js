@@ -5,6 +5,8 @@
 
 // ── PERFORMANCE (Tier 4) ─────────────────
 let _cachedCandidates = null; // reuse candidates when video is paused
+const FACE_MIN_DETECT_MS = 75; // face landmarks: ≤ ~13 detections/s
+let _faceLastDetectMs = -Infinity;
 
 // Pause freeze: while the video is paused, blobs stay exactly as last derived —
 // no per-frame re-shuffle/re-match churn (which made blobs pulse while paused).
@@ -38,8 +40,8 @@ function buildSpatialHash(blobs, cellSize) {
     for (let i = 0; i < blobs.length; i++) {
         let b = blobs[i];
         if (b.state === 'expired') continue;
-        let cx = Math.floor(b.posicao.x / cellSize);
-        let cy = Math.floor(b.posicao.y / cellSize);
+        let cx = Math.floor((b._tx !== undefined ? b._tx : b.posicao.x) / cellSize);
+        let cy = Math.floor((b._ty !== undefined ? b._ty : b.posicao.y) / cellSize);
         let key = cx + ',' + cy;
         if (!grid[key]) grid[key] = [];
         grid[key].push(i);
@@ -70,6 +72,182 @@ function shuffleArray(arr) {
     }
     return arr;
 }
+
+// ── STABLE BLOB PICKING (pure; unit-tested in tests/hod-tracking-stable.test.cjs) ──
+// Blobs used to be re-picked at random from all matching pixels on every tracking
+// tick, so boxes jumped around. Instead: matching grid cells are grouped into
+// connected shapes (largest first), then remaining slots go to the cell nearest
+// each existing blob, then to cells in a fixed per-position order. Same input →
+// same picks, so boxes stay on the thing they are following.
+
+// Deterministic pseudo-random in [0,1) for an integer pair (replaces Math.random picks).
+function stableHash01(x, y) {
+    let h = (Math.imul(x | 0, 374761393) + Math.imul(y | 0, 668265263)) | 0;
+    h = Math.imul(h ^ (h >>> 13), 1274126177);
+    h ^= h >>> 16;
+    return (h >>> 0) / 4294967296;
+}
+
+function _candRGB(c) {
+    if (c && c.levels) return c.levels;
+    if (Array.isArray(c)) return c;
+    return [0, 0, 0];
+}
+
+// Group candidates that sit on a regular grid into 8-connected shapes.
+// Returns [{x, y, n, rgb:[r,g,b], idx:[candidate indices]}], largest shape first.
+function groupGridCells(cands, gridSize) {
+    const n = cands.length;
+    if (!n || !(gridSize > 0)) return [];
+    const key = (gx, gy) => gx * 65536 + gy;
+    const at = new Map();
+    for (let i = 0; i < n; i++) at.set(key(Math.round(cands[i].x / gridSize), Math.round(cands[i].y / gridSize)), i);
+    const seen = new Uint8Array(n);
+    const groups = [];
+    for (let i = 0; i < n; i++) {
+        if (seen[i]) continue;
+        seen[i] = 1;
+        const stack = [i], idx = [];
+        let sx = 0, sy = 0, sr = 0, sg = 0, sb = 0;
+        while (stack.length) {
+            const j = stack.pop();
+            idx.push(j);
+            const cj = cands[j], rgb = _candRGB(cj.c);
+            sx += cj.x; sy += cj.y; sr += rgb[0]; sg += rgb[1]; sb += rgb[2];
+            const gx = Math.round(cj.x / gridSize), gy = Math.round(cj.y / gridSize);
+            for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
+                if (!dx && !dy) continue;
+                const k = at.get(key(gx + dx, gy + dy));
+                if (k !== undefined && !seen[k]) { seen[k] = 1; stack.push(k); }
+            }
+        }
+        const m = idx.length;
+        groups.push({ x: sx / m, y: sy / m, n: m, rgb: [sr / m, sg / m, sb / m], idx });
+    }
+    groups.sort((a, b) => b.n - a.n || a.y - b.y || a.x - b.x);
+    return groups;
+}
+
+// Choose up to numPoints positions from cands ([{x,y,c}]) in a repeatable way.
+// opts: { gridSize (0 = not on a grid), prev: [{x,y}] existing blob positions in the
+//         same coordinates, visible ones first, {lost:true} = hidden), maxDist (continuity
+//         search radius), byIndex (candidate
+//         index is its identity, e.g. face landmarks), makeColor(rgb) for shape colour }
+// Returns [{x, y, c}] (shapes first, then followers, then fill).
+function selectStableCandidates(cands, numPoints, opts) {
+    opts = opts || {};
+    const n = cands.length;
+    if (numPoints <= 0 || n === 0) return [];
+    if (opts.byIndex) {
+        // Identity = index: always the same subset, in a fixed scattered order.
+        if (numPoints >= n) return cands.slice();
+        const order = [];
+        for (let i = 0; i < n; i++) order.push(i);
+        order.sort((a, b) => stableHash01(a, 7919) - stableHash01(b, 7919));
+        return order.slice(0, numPoints).sort((a, b) => a - b).map(i => cands[i]);
+    }
+    const grid = opts.gridSize > 0 ? opts.gridSize : 0;
+    const picks = [];
+    const used = new Uint8Array(n);
+    const minSep = grid ? grid * 0.9 : 0;
+    const minSep2 = minSep * minSep;
+    const tooClose = (x, y) => {
+        if (!minSep) return false;
+        for (let k = 0; k < picks.length; k++) {
+            const dx = picks[k].x - x, dy = picks[k].y - y;
+            if (dx * dx + dy * dy < minSep2) return true;
+        }
+        return false;
+    };
+
+    // 1. Real shapes: one point per connected group, biggest first. A shape that
+    //    already has a blob on it counts double, so similar-sized shapes don't
+    //    trade places (and boxes) from one tick to the next.
+    const prev = opts.prev || [];
+    const maxD = opts.maxDist > 0 ? opts.maxDist : 0;
+    if (grid) {
+        let groups = groupGridCells(cands, grid);
+        if (prev.length && maxD && groups.length > numPoints) {
+            const maxD2 = maxD * maxD;
+            const score = new Map();
+            for (const gr of groups) {
+                let held = false;
+                for (let p = 0; p < prev.length && !held; p++) {
+                    if (prev[p].lost) continue;
+                    const dx = prev[p].x - gr.x, dy = prev[p].y - gr.y;
+                    held = dx * dx + dy * dy <= maxD2;
+                }
+                score.set(gr, held ? gr.n * 4 + 2 : gr.n);
+            }
+            groups = groups.slice().sort((a, b) => score.get(b) - score.get(a) || b.n - a.n || a.y - b.y || a.x - b.x);
+        }
+        for (let g = 0; g < groups.length && picks.length < numPoints; g++) {
+            const gr = groups[g];
+            if (gr.n === 1) { used[gr.idx[0]] = 1; picks.push(cands[gr.idx[0]]); continue; }
+            const c = opts.makeColor ? opts.makeColor(gr.rgb) : cands[gr.idx[0]].c;
+            picks.push({ x: gr.x, y: gr.y, c });
+        }
+    }
+    if (picks.length >= numPoints) return picks;
+
+    // 2. Followers: keep each existing blob on the matching cell nearest to it.
+    if (prev.length && maxD && numPoints < n) {
+        const maxD2 = maxD * maxD;
+        let at = null, reach = 0;
+        if (grid) {
+            at = new Map();
+            for (let i = 0; i < n; i++) at.set(Math.round(cands[i].x / grid) * 65536 + Math.round(cands[i].y / grid), i);
+            reach = Math.ceil(maxD / grid);
+        }
+        for (let p = 0; p < prev.length && picks.length < numPoints; p++) {
+            const px = prev[p].x, py = prev[p].y;
+            if (tooClose(px, py)) continue;
+            let best = -1, bestD2 = maxD2;
+            if (at) {
+                const gx = Math.round(px / grid), gy = Math.round(py / grid);
+                for (let dy = -reach; dy <= reach; dy++) for (let dx = -reach; dx <= reach; dx++) {
+                    const i = at.get((gx + dx) * 65536 + (gy + dy));
+                    if (i === undefined || used[i]) continue;
+                    const ex = cands[i].x - px, ey = cands[i].y - py, d2 = ex * ex + ey * ey;
+                    if (d2 < bestD2 || (d2 === bestD2 && i < best)) { bestD2 = d2; best = i; }
+                }
+            } else {
+                for (let i = 0; i < n; i++) {
+                    if (used[i]) continue;
+                    const ex = cands[i].x - px, ey = cands[i].y - py, d2 = ex * ex + ey * ey;
+                    if (d2 < bestD2) { bestD2 = d2; best = i; }
+                }
+            }
+            if (best >= 0 && !tooClose(cands[best].x, cands[best].y)) { used[best] = 1; picks.push(cands[best]); }
+        }
+    }
+    if (picks.length >= numPoints) return picks;
+
+    // 3. Fill: remaining cells in a fixed per-position order (spread out first).
+    const rest = [];
+    for (let i = 0; i < n; i++) if (!used[i]) rest.push(i);
+    rest.sort((a, b) => stableHash01(cands[a].x, cands[a].y) - stableHash01(cands[b].x, cands[b].y));
+    const skipped = [];
+    for (let r = 0; r < rest.length && picks.length < numPoints; r++) {
+        const i = rest[r];
+        if (tooClose(cands[i].x, cands[i].y)) { skipped.push(i); continue; }
+        used[i] = 1; picks.push(cands[i]);
+    }
+    for (let r = 0; r < skipped.length && picks.length < numPoints; r++) picks.push(cands[skipped[r]]);
+    return picks;
+}
+
+// Per-frame easing of a blob's drawn position toward its tracked position, and of
+// its opacity toward visible (tracked) / hidden (lost). Returns the new values.
+function easeBlobDisplay(disp, target, fade, fadeTarget, k, fadeIn, fadeOut) {
+    const x = disp.x + (target.x - disp.x) * k;
+    const y = disp.y + (target.y - disp.y) * k;
+    let f = fade;
+    if (fadeTarget > f) f = Math.min(fadeTarget, f + fadeIn);
+    else if (fadeTarget < f) f = Math.max(fadeTarget, f - fadeOut);
+    return { x, y, fade: f };
+}
+// ── END STABLE BLOB PICKING ──
 
 // ── CANDIDATE DEDUP (Tier 2) ─────────────
 // Merge candidates within _dedupRadius pixels — reduces noise before matching
@@ -172,8 +350,25 @@ function dbscanCluster(candidates, eps, minPts) {
 // Greedy nearest-neighbor matching — O(n*m) with early cutoff
 // Converts candidates to screen coords, matches against existing PersistentBlobs,
 // handles state machine (new→active→lost→expired), populates trackedPoints[]
+// Each blob keeps its tracked position in _tx/_ty; posicao is the drawn position,
+// eased toward it every frame by updateBlobMotion() so boxes glide instead of hop.
+const BLOB_FADE_IN = 1 / 6;    // per frame: ~0.1 s to appear
+const BLOB_FADE_OUT = 1 / 12;  // per frame: ~0.2 s to disappear
+let _blobMotionFrame = -1;     // last frameCount updateBlobMotion() ran on
+
+// Same value as p5 brightness() (HSB/HSL-independent: max channel, 0-100) without
+// allocating a color object; falls back to p5 for non-RGB inputs.
+function _fastBrightness(c) {
+    if (c && c.levels) return Math.max(c.levels[0], c.levels[1], c.levels[2]) / 255 * 100;
+    return brightness(c);
+}
+
+function _blobTrack(b) {
+    if (b._tx === undefined) { b._tx = b.posicao.x; b._ty = b.posicao.y; b._fade = 0; }
+    return b;
+}
+
 function matchAndUpdateBlobs(candidates, numPoints, blobVarLevel) {
-    // Pick top numPoints from shuffled candidates
     let picked = candidates.slice(0, numPoints);
 
     // Convert to screen coords
@@ -187,38 +382,48 @@ function matchAndUpdateBlobs(candidates, numPoints, blobVarLevel) {
     let maxDist2 = maxDist * maxDist;
 
     // Reset match flags
-    for (let b of _persistentBlobs) b.matchedThisFrame = false;
+    for (let b of _persistentBlobs) { _blobTrack(b); b.matchedThisFrame = false; }
 
-    // Build distance pairs (blob index, candidate index, dist2)
+    // Build distance pairs (blob index, candidate index, dist2) against each blob's
+    // predicted position (tracked position + last velocity). Blobs on screen are
+    // matched before lost ones (otherwise a lost blob sitting nearby steals the
+    // detection and the two swap every tick), then closest first. Only the few best
+    // blobs per candidate are kept, so dense scenes don't build huge pair lists.
     // 4C: Use spatial hash when >50 blobs for O(n) instead of O(n*m)
+    const PAIRS_PER_CAND = 4;
     let pairs = [];
-    if (_persistentBlobs.length > 50) {
-        let hash = buildSpatialHash(_persistentBlobs, maxDist);
-        for (let ci = 0; ci < screenCandidates.length; ci++) {
-            let nearIdxs = spatialHashNeighbors(hash, screenCandidates[ci].x, screenCandidates[ci].y, maxDist);
-            for (let bi of nearIdxs) {
-                let blob = _persistentBlobs[bi];
-                let dx = blob.posicao.x - screenCandidates[ci].x;
-                let dy = blob.posicao.y - screenCandidates[ci].y;
-                let d2 = dx * dx + dy * dy;
-                if (d2 <= maxDist2) pairs.push({ bi, ci, d2 });
-            }
+    const blobs = _persistentBlobs;
+    const px = new Float64Array(blobs.length), py = new Float64Array(blobs.length), tier = new Uint8Array(blobs.length);
+    for (let bi = 0; bi < blobs.length; bi++) {
+        const b = blobs[bi], moving = b.state === 'active';
+        px[bi] = b._tx + (moving ? b.velocity.x : 0);
+        py[bi] = b._ty + (moving ? b.velocity.y : 0);
+        tier[bi] = b.state === 'lost' ? 1 : 0;
+    }
+    let hash = blobs.length > 50 ? buildSpatialHash(blobs, maxDist) : null;
+    let best = [];
+    for (let ci = 0; ci < screenCandidates.length; ci++) {
+        const cx = screenCandidates[ci].x, cy = screenCandidates[ci].y;
+        let near = hash ? spatialHashNeighbors(hash, cx, cy, maxDist) : null;
+        let cnt = near ? near.length : blobs.length;
+        best.length = 0;
+        for (let k = 0; k < cnt; k++) {
+            const bi = near ? near[k] : k;
+            if (blobs[bi].state === 'expired') continue;
+            const dx = px[bi] - cx, dy = py[bi] - cy, d2 = dx * dx + dy * dy;
+            if (d2 > maxDist2) continue;
+            const tr = tier[bi];
+            // keep `best` sorted, at most PAIRS_PER_CAND long
+            let at = best.length;
+            while (at > 0 && (best[at - 1].tier > tr || (best[at - 1].tier === tr && best[at - 1].d2 > d2))) at--;
+            if (at >= PAIRS_PER_CAND) continue;
+            best.splice(at, 0, { bi, ci, d2, tier: tr });
+            if (best.length > PAIRS_PER_CAND) best.pop();
         }
-    } else {
-        for (let bi = 0; bi < _persistentBlobs.length; bi++) {
-            let blob = _persistentBlobs[bi];
-            if (blob.state === 'expired') continue;
-            for (let ci = 0; ci < screenCandidates.length; ci++) {
-                let dx = blob.posicao.x - screenCandidates[ci].x;
-                let dy = blob.posicao.y - screenCandidates[ci].y;
-                let d2 = dx * dx + dy * dy;
-                if (d2 <= maxDist2) pairs.push({ bi, ci, d2 });
-            }
-        }
+        for (let k = 0; k < best.length; k++) pairs.push(best[k]);
     }
 
-    // Sort by distance — closest matches first
-    pairs.sort((a, b) => a.d2 - b.d2);
+    pairs.sort((a, b) => a.tier - b.tier || a.d2 - b.d2 || a.bi - b.bi || a.ci - b.ci);
 
     // Greedy assignment — no double matching
     let usedBlobs = new Set();
@@ -229,31 +434,31 @@ function matchAndUpdateBlobs(candidates, numPoints, blobVarLevel) {
         let cand = screenCandidates[pair.ci];
 
         // Save previous position for velocity
-        blob.prevPos.set(blob.posicao.x, blob.posicao.y);
+        blob.prevPos.set(blob._tx, blob._ty);
 
         // EMA smoothing (Tier 2)
         let sm = _blobSmoothing;
         if (sm > 0) {
-            blob.posicao.x = lerp(cand.x, blob.posicao.x, sm);
-            blob.posicao.y = lerp(cand.y, blob.posicao.y, sm);
+            blob._tx = lerp(cand.x, blob._tx, sm);
+            blob._ty = lerp(cand.y, blob._ty, sm);
             // Color smoothing — only when close (prevents muddy blending on jumps)
             if (pair.d2 < maxDist2 * 0.25) {
-                let cr = red(cand.c), cg = green(cand.c), cb = blue(cand.c);
-                let or = red(blob.cor), og = green(blob.cor), ob = blue(blob.cor);
-                blob.cor = color(lerp(cr, or, sm), lerp(cg, og, sm), lerp(cb, ob, sm));
+                // .levels avoids p5's red()/green()/blue(), which build a new color each call
+                let cl = _candRGB(cand.c), bl = _candRGB(blob.cor);
+                blob.cor = color(lerp(cl[0], bl[0], sm), lerp(cl[1], bl[1], sm), lerp(cl[2], bl[2], sm));
             } else {
                 blob.cor = cand.c;
             }
         } else {
-            blob.posicao.x = cand.x;
-            blob.posicao.y = cand.y;
+            blob._tx = cand.x;
+            blob._ty = cand.y;
             blob.cor = cand.c;
         }
 
         // Velocity (Tier 2) — byproduct of persistence
-        blob.velocity.set(blob.posicao.x - blob.prevPos.x, blob.posicao.y - blob.prevPos.y);
+        blob.velocity.set(blob._tx - blob.prevPos.x, blob._ty - blob.prevPos.y);
 
-        blob.brightness = brightness(blob.cor);
+        blob.brightness = _fastBrightness(blob.cor);
         blob.state = 'active';
         blob.lostFrames = 0;
         blob.age++;
@@ -261,7 +466,7 @@ function matchAndUpdateBlobs(candidates, numPoints, blobVarLevel) {
 
         // Trail (for Tier 3, pre-wired)
         if (_persistenceEnabled) {
-            blob.trail.push({ x: blob.posicao.x, y: blob.posicao.y });
+            blob.trail.push({ x: blob._tx, y: blob._ty });
             if (blob.trail.length > _trailLength) blob.trail.shift();
         }
 
@@ -294,8 +499,8 @@ function matchAndUpdateBlobs(candidates, numPoints, blobVarLevel) {
             for (let ci = 0; ci < screenCandidates.length; ci++) {
                 if (usedCands.has(ci)) continue;
                 let cand = screenCandidates[ci];
-                let dx = blob.posicao.x - cand.x;
-                let dy = blob.posicao.y - cand.y;
+                let dx = blob._tx - cand.x;
+                let dy = blob._ty - cand.y;
                 let d2 = dx * dx + dy * dy;
                 if (d2 > revDist2) continue;
 
@@ -316,9 +521,9 @@ function matchAndUpdateBlobs(candidates, numPoints, blobVarLevel) {
             let blob = _persistentBlobs[pair.bi];
             let cand = screenCandidates[pair.ci];
 
-            blob.prevPos.set(blob.posicao.x, blob.posicao.y);
-            blob.posicao.x = cand.x;
-            blob.posicao.y = cand.y;
+            blob.prevPos.set(blob._tx, blob._ty);
+            blob._tx = cand.x;
+            blob._ty = cand.y;
             blob.cor = cand.c;
             blob.brightness = brightness(cand.c);
             blob.velocity.set(cand.x - blob.prevPos.x, cand.y - blob.prevPos.y);
@@ -330,7 +535,7 @@ function matchAndUpdateBlobs(candidates, numPoints, blobVarLevel) {
             blob.reviveCount++;
 
             if (_trailEnabled) {
-                blob.trail.push({ x: blob.posicao.x, y: blob.posicao.y });
+                blob.trail.push({ x: blob._tx, y: blob._ty });
                 if (blob.trail.length > _trailLength) blob.trail.shift();
             }
 
@@ -339,17 +544,19 @@ function matchAndUpdateBlobs(candidates, numPoints, blobVarLevel) {
         }
     }
 
-    // Unmatched candidates → new blobs
+    // Unmatched candidates → new blobs (fade in from 0)
     for (let ci = 0; ci < screenCandidates.length; ci++) {
         if (usedCands.has(ci)) continue;
         let cand = screenCandidates[ci];
-        let newBlob = new PersistentBlob(cand.x, cand.y, cand.c, blobVarLevel, _nextBlobId++);
+        let newBlob = _blobTrack(new PersistentBlob(cand.x, cand.y, cand.c, blobVarLevel, _nextBlobId++));
         _persistentBlobs.push(newBlob);
     }
 
     // Remove expired blobs; hard cap
     _persistentBlobs = _persistentBlobs.filter(b => b.state !== 'expired');
-    let hardCap = numPoints * 3;
+    // Floor of 10 so a tick with no detections (e.g. MOTION between frames) lets
+    // blobs fade out / be picked up again instead of wiping them all at once.
+    let hardCap = Math.max(numPoints, 10) * 3;
     if (_persistentBlobs.length > hardCap) {
         // Hard cap: keep most established blobs (highest age = most stable tracking)
         _persistentBlobs.sort((a, b) => b.age - a.age);
@@ -361,13 +568,69 @@ function matchAndUpdateBlobs(candidates, numPoints, blobVarLevel) {
         if (blob.reviveFlash > 0) blob.reviveFlash--;
     }
 
-    // Populate trackedPoints from persistent blobs
-    trackedPoints = [];
+    // If nothing is easing blobs per frame (e.g. draw loop not running), snap.
+    const easing = typeof frameCount !== 'undefined' && frameCount - _blobMotionFrame <= 2;
     for (let blob of _persistentBlobs) {
-        if (blob.age >= _minBlobAge) {
-            trackedPoints.push(blob); // PersistentBlob is superset of TrackedPoint
+        blob._fadeTarget = blob.state === 'lost' ? 0 : 1;
+        if (!easing) {
+            blob.posicao.set(blob._tx, blob._ty);
+            blob._fade = blob._fadeTarget;
         }
     }
+
+    // Populate trackedPoints from persistent blobs (lost ones stay while fading out)
+    trackedPoints = [];
+    for (let blob of _persistentBlobs) {
+        if (blob.age < _minBlobAge) continue;
+        if (blob.state === 'lost' && blob._fade <= 0.01) continue;
+        trackedPoints.push(blob); // PersistentBlob is superset of TrackedPoint
+    }
+}
+
+// Runs once per drawn frame (called from drawLines/drawHeatmap, whichever comes
+// first): glide drawn positions toward tracked ones and fade blobs in/out.
+function updateBlobMotion() {
+    if (typeof frameCount === 'undefined' || _blobMotionFrame === frameCount) return;
+    _blobMotionFrame = frameCount;
+    if (!_persistentBlobs || _persistentBlobs.length === 0) return;
+    // Reach the new tracked position within about one tracking tick.
+    const tickMs = typeof paramValues !== 'undefined' ? map(paramValues[5], 0, 100, 0, 1000) : 80;
+    const k = Math.min(1, 42 / Math.max(16.7, tickMs));
+    for (let b of _persistentBlobs) {
+        if (b._tx === undefined) continue;
+        const e = easeBlobDisplay(b.posicao, { x: b._tx, y: b._ty }, b._fade,
+            b._fadeTarget === undefined ? 1 : b._fadeTarget, k, BLOB_FADE_IN, BLOB_FADE_OUT);
+        b.posicao.x = e.x; b.posicao.y = e.y; b._fade = e.fade;
+    }
+}
+
+// Shared tail of every tracking mode: pick blobs stably, then match/persist them.
+// Persistence off still matches (so boxes follow things); it only disables
+// trails, IDs and velocity read-outs, as before.
+function _emitBlobs(candidates, numPoints, blobVarLevel, gridSize, byIndex) {
+    let prev = [];
+    if (!byIndex && _persistentBlobs.length && typeof screenToVideoCoords === 'function') {
+        // Blobs on screen keep their place first (oldest first); lost ones only
+        // get leftover slots, so they can't steal a cell from a visible blob.
+        let rank = b => (b.state === 'lost' ? 1 : 0);
+        let ordered = _persistentBlobs.filter(b => b.state !== 'expired')
+            .sort((a, b) => rank(a) - rank(b) || b.age - a.age || a.id - b.id);
+        for (let b of ordered) {
+            _blobTrack(b);
+            let v = screenToVideoCoords(b._tx, b._ty);
+            prev.push({ x: v.x, y: v.y, lost: b.state === 'lost' });
+        }
+    }
+    const scale = (typeof videoW !== 'undefined' && videoW > 0 && videoEl) ? videoEl.width / videoW : 1;
+    let picks = selectStableCandidates(candidates, numPoints, {
+        gridSize: byIndex ? 0 : gridSize,
+        prev,
+        maxDist: _maxMoveDistance * scale,
+        byIndex: !!byIndex,
+        makeColor: rgb => color(rgb[0], rgb[1], rgb[2])
+    });
+    if (_dedupRadius > 0) picks = dedupCandidates(picks, _dedupRadius);
+    matchAndUpdateBlobs(picks, picks.length, blobVarLevel);
 }
 
 function trackPoints() {
@@ -420,10 +683,14 @@ function _derivePoints() {
 
         const w = videoEl.width, h = videoEl.height;
 
-        // Detect every frame for smooth tracking
+        // This runs once per tracking tick (~12×/s by default), not once per frame, so
+        // counting calls (every 4th) meant only ~3 face updates a second. Throttle by
+        // time instead: at most one detection per FACE_MIN_DETECT_MS.
         faceDetectFrame++;
-        if (faceDetectFrame >= FACE_DETECT_INTERVAL || !faceLandmarkCache) {
+        const _faceNow = performance.now();
+        if (_faceNow - _faceLastDetectMs >= FACE_MIN_DETECT_MS || !faceLandmarkCache) {
             faceDetectFrame = 0;
+            _faceLastDetectMs = _faceNow;
             try {
                 // Reuse offscreen canvas already drawn above for color sampling
                 const ts = performance.now();
@@ -519,9 +786,10 @@ function _derivePoints() {
             let extras = [];
             let numExtras = Math.floor(map(spectrum, 20, 70, 0, candidates.length * 2));
             for (let i = 0; i < numExtras; i++) {
-                let a = candidates[Math.floor(Math.random() * candidates.length)];
-                let b_pt = candidates[Math.floor(Math.random() * candidates.length)];
-                let t = Math.random();
+                // Fixed per-slot pairs (not Math.random) so in-between points don't re-pick each tick
+                let a = candidates[Math.floor(stableHash01(i, 1) * candidates.length)];
+                let b_pt = candidates[Math.floor(stableHash01(i, 2) * candidates.length)];
+                let t = stableHash01(i, 3);
                 let mx = Math.floor(a.x + (b_pt.x - a.x) * t);
                 let my = Math.floor(a.y + (b_pt.y - a.y) * t);
                 mx = Math.max(0, Math.min(w - 1, mx));
@@ -533,22 +801,10 @@ function _derivePoints() {
             candidates.push(...extras);
         }
 
-        shuffleArray(candidates);
-        if (_dedupRadius > 0) candidates = dedupCandidates(candidates, _dedupRadius);
         let quantityLevel = paramValues[0];
         let numPoints = (quantityLevel <= 10) ? floor(quantityLevel) : floor(map(quantityLevel, 11, 100, 11, candidates.length));
         numPoints = min(numPoints, candidates.length);
-        let blobVarLevel = paramValues[6];
-
-        if (_persistenceEnabled) {
-            matchAndUpdateBlobs(candidates, numPoints, blobVarLevel);
-        } else {
-            for (let i = 0; i < numPoints; i++) {
-                let c = candidates[i];
-                let sc = videoToScreenCoords(c.x, c.y);
-                trackedPoints.push(new TrackedPoint(sc.x, sc.y, c.c, blobVarLevel));
-            }
-        }
+        _emitBlobs(candidates, numPoints, paramValues[6], 0, true);
         return;
     }
 
@@ -580,7 +836,7 @@ function _derivePoints() {
                     // Soft density: probabilistically thin blobs at feathered edges
                     if (maskConfData) {
                         let conf = maskConfData[my * maskSegW + mx];
-                        if (conf < 0.8 && Math.random() > conf) continue;
+                        if (conf < 0.8 && stableHash01(x, y) > conf) continue;
                     }
                     let idx = (x + y * w) * 4;
                     let r = videoEl.pixels[idx], g = videoEl.pixels[idx+1], b = videoEl.pixels[idx+2];
@@ -589,21 +845,10 @@ function _derivePoints() {
             }
         }
 
-        shuffleArray(candidates);
-        if (_dedupRadius > 0) candidates = dedupCandidates(candidates, _dedupRadius);
         let quantityLevel = paramValues[0];
         let numPoints = (quantityLevel <= 10) ? floor(quantityLevel) : floor(map(quantityLevel, 11, 100, 11, candidates.length));
         numPoints = min(numPoints, candidates.length);
-        let blobVarLevel = paramValues[6];
-        if (_persistenceEnabled) {
-            matchAndUpdateBlobs(candidates, numPoints, blobVarLevel);
-        } else {
-            for (let i = 0; i < numPoints; i++) {
-                let c = candidates[i];
-                let sc = videoToScreenCoords(c.x, c.y);
-                trackedPoints.push(new TrackedPoint(sc.x, sc.y, c.c, blobVarLevel));
-            }
-        }
+        _emitBlobs(candidates, numPoints, paramValues[6], gridSize, false);
         return;
     }
 
@@ -633,22 +878,12 @@ function _derivePoints() {
                 }
             }
         }
-        shuffleArray(candidates);
-        if (_clusterEnabled && candidates.length > 0) candidates = dbscanCluster(candidates, _clusterEps, _clusterMinPts);
-        if (_dedupRadius > 0) candidates = dedupCandidates(candidates, _dedupRadius);
+        let clustered = _clusterEnabled && candidates.length > 0;
+        if (clustered) candidates = dbscanCluster(candidates, _clusterEps, _clusterMinPts);
         let quantityLevel = paramValues[0];
         let numPoints = (quantityLevel <= 10) ? floor(quantityLevel) : floor(map(quantityLevel, 11, 100, 11, candidates.length));
         numPoints = min(numPoints, candidates.length);
-        let blobVarLevel = paramValues[6];
-        if (_persistenceEnabled) {
-            matchAndUpdateBlobs(candidates, numPoints, blobVarLevel);
-        } else {
-            for (let i = 0; i < numPoints; i++) {
-                let c = candidates[i];
-                let sc = videoToScreenCoords(c.x, c.y);
-                trackedPoints.push(new TrackedPoint(sc.x, sc.y, c.c, blobVarLevel));
-            }
-        }
+        _emitBlobs(candidates, numPoints, paramValues[6], clustered ? 0 : gridSize, false);
         return;
     }
 
@@ -802,26 +1037,16 @@ function _derivePoints() {
     } // end if (!usePauseCache) grid scan
     prevGridPixels = newGridPixels;
     _cachedCandidates = candidates.slice(); // 4B: cache for paused reuse
-    if (_clusterEnabled && candidates.length > 0) candidates = dbscanCluster(candidates, _clusterEps, _clusterMinPts);
-    shuffleArray(candidates);
-    if (_dedupRadius > 0) candidates = dedupCandidates(candidates, _dedupRadius);
+    let clustered = _clusterEnabled && candidates.length > 0;
+    if (clustered) candidates = dbscanCluster(candidates, _clusterEps, _clusterMinPts);
     let quantityLevel = paramValues[0];
     let numPoints = (quantityLevel <= 10) ? floor(quantityLevel) : floor(map(quantityLevel, 11, 100, 11, candidates.length));
     numPoints = min(numPoints, candidates.length);
-    let blobVarLevel = paramValues[6];
-
-    if (_persistenceEnabled) {
-        matchAndUpdateBlobs(candidates, numPoints, blobVarLevel);
-    } else {
-        for (let i = 0; i < numPoints; i++) {
-            let c = candidates[i];
-            let sc = videoToScreenCoords(c.x, c.y);
-            trackedPoints.push(new TrackedPoint(sc.x, sc.y, c.c, blobVarLevel));
-        }
-    }
+    _emitBlobs(candidates, numPoints, paramValues[6], clustered ? 0 : gridSize, false);
 }
 
 function drawHeatmap() {
+    updateBlobMotion(); // per-frame glide/fade (drawHeatmap runs every frame)
     if (!activeVizModes.has(15)) return;
     // Lazy-init offscreen canvas
     if (!_heatmapCanvas || _heatmapCanvas.width !== width || _heatmapCanvas.height !== height) {
@@ -878,6 +1103,7 @@ function drawTrails() {
 }
 
 function drawLines() {
+    updateBlobMotion(); // lines are drawn before drawHeatmap — keep them in step
     if (trackedPoints.length < 2) return;
     let opacity = map(paramValues[2], 0, 100, 0, 255);
     let c = color(lineColor);
@@ -904,7 +1130,7 @@ function drawLines() {
                 let dy = pts[i].posicao.y - pts[j].posicao.y;
                 let d = Math.sqrt(dx*dx + dy*dy);
                 if (d < maxD) {
-                    let a = map(d, 0, maxD, opacity, 0);
+                    let a = map(d, 0, maxD, opacity, 0) * Math.min(_blobFade(pts[i]), _blobFade(pts[j]));
                     stroke(lr, lg, lb, a);
                     line(pts[i].posicao.x, pts[i].posicao.y, pts[j].posicao.x, pts[j].posicao.y);
                 }
@@ -942,8 +1168,25 @@ function drawLines() {
     if (lineDashed) drawingContext.setLineDash([]);
 }
 
+function _blobFade(p) {
+    return (p && p._fade !== undefined) ? p._fade : 1;
+}
+
 function drawPointInfo(p) {
     if (activeVizModes.size === 0) return;
+    let f = _blobFade(p);
+    if (f <= 0.01) return;
+    if (f < 0.999) {
+        // Fade labels with their box. globalAlpha isn't cached by p5, so set/restore it directly.
+        let ctx = drawingContext, ga = ctx.globalAlpha;
+        ctx.globalAlpha = ga * f;
+        try { _drawPointInfoBody(p); } finally { ctx.globalAlpha = ga; }
+        return;
+    }
+    _drawPointInfoBody(p);
+}
+
+function _drawPointInfoBody(p) {
 
     let colorSquareSize = 24;
     let fontColor = color(255, 200);
@@ -1048,6 +1291,19 @@ function drawPointInfo(p) {
 // ── BLOB STYLE RENDERING ──────────────────────────
 
 function drawBlobStyle(p, w, h, tbc, alpha, weight) {
+    let f = _blobFade(p);
+    if (f <= 0.01) return;
+    if (f < 0.999) {
+        // Fade in/out instead of popping (covers styles that ignore alpha, e.g. win2k).
+        let ctx = drawingContext, ga = ctx.globalAlpha;
+        ctx.globalAlpha = ga * f;
+        try { _drawBlobStyleBody(p, w, h, tbc, alpha, weight); } finally { ctx.globalAlpha = ga; }
+        return;
+    }
+    _drawBlobStyleBody(p, w, h, tbc, alpha, weight);
+}
+
+function _drawBlobStyleBody(p, w, h, tbc, alpha, weight) {
     let r = red(tbc), g = green(tbc), b = blue(tbc);
     let a = alpha !== undefined ? alpha : 255;
     let wt = weight || trackBoxWeight;

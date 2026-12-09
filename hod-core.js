@@ -1003,7 +1003,7 @@ const FX_PRESETS = {
         effects:{
             bloom:{bloomIntensity:90,bloomRadius:95,bloomThreshold:15,bloomSpread:100,bloomBlendMode:'screen',bloomExposure:135,bloomAnamorphic:true},
             blursharp:{blursharpAmount:-40},
-            exposure:{exposureEV:0.6},
+            exposure:{exposureEV:6},
             colortemp:{colortempValue:25},
             colorbal:{colorbalShadowR:10,colorbalShadowG:0,colorbalShadowB:20,colorbalMidR:15,colorbalMidG:5,colorbalMidB:10,colorbalHiR:25,colorbalHiG:15,colorbalHiB:5},
             bricon:{briValue:5,conValue:80,satValue:75},
@@ -1745,6 +1745,8 @@ let recordingCanvas = null;
 let recordingCtx = null;
 let recordingStartTime = 0;
 let recordingVideoTrack = null;
+let recordingPending = false;   // the save-file picker is open; Record waits for it
+let recordingStopNote = '';     // why a take stopped by itself (memory limit, file error)
 
 // Audio base values (snapshot of params when sync turns on)
 let audioBaseValues = {};
@@ -5666,6 +5668,7 @@ function findParamControl(effectName, p) {
 // ── RECORDING ─────────────────────────────
 
 function toggleRecording() {
+    if (recordingPending) return;   // still choosing where to save
     if (isRecording) {
         stopRecording();
     } else {
@@ -5673,17 +5676,51 @@ function toggleRecording() {
     }
 }
 
-function startRecording() {
+function recordingSourceReady() {
+    return videoLoaded && videoEl && isFinite(videoW) && videoW > 0 && isFinite(videoH) && videoH > 0;
+}
+
+// opts.inMemory: short takes started by code (a piece), which can't open a save dialog and don't need one
+function startRecording(opts) {
     // Guard: a source must be loaded, otherwise videoW/H are undefined and the
     // recording canvas gets a zero/NaN size — producing an invalid capture.
-    if (!videoLoaded || !videoEl || !isFinite(videoW) || videoW <= 0 || !isFinite(videoH) || videoH <= 0) {
+    if (!recordingSourceReady()) {
         let tbRec = document.getElementById('tb-record');
         if (tbRec) { tbRec.style.borderColor = '#ff4444'; setTimeout(() => { tbRec.style.borderColor = ''; }, 600); }
         if (window.HODExport) HODExport.say('load a video first, then record');
         return;
     }
     initAudioContext();
-    const exportSet = window.HODExport ? HODExport.settings() : { size: 'source', format: 'webm', fps: 30, quality: 'high' };
+    const exportSet = window.HODExport ? HODExport.settings() : { size: 'source', format: 'webm', fps: 30, quality: 'high', toFile: false };
+    // Format from Render Settings (the chosen format first, if this browser can make it)
+    const mimeType = window.HODExport
+        ? HODExport.pickMime(exportSet.format, (m) => MediaRecorder.isTypeSupported(m))
+        : (MediaRecorder.isTypeSupported('video/mp4') ? 'video/mp4' : 'video/webm');
+    if (opts && opts.inMemory) exportSet.toFile = false;
+    if (!exportSet.toFile) { beginRecording(exportSet, mimeType, null, ''); return; }
+    // Chrome/Edge: write the take straight to a file the person picks now (the picker needs this click)
+    recordingPending = true;
+    HODExport.say('choose where to save the recording');
+    HODExport.openTakeFile(mimeType.startsWith('video/mp4') ? 'mp4' : 'webm').then((file) => {
+        recordingPending = false;
+        if (!file) { HODExport.say('recording cancelled · nothing was saved'); return; }
+        if (!recordingSourceReady()) { try { file.writable.abort(); } catch (e) {} HODExport.say('load a video first, then record'); return; }
+        beginRecording(exportSet, mimeType, file, '');
+    }).catch((err) => {
+        recordingPending = false;
+        console.warn('Could not open a file for the recording', err);
+        beginRecording(exportSet, mimeType, null, ' · could not open a file, so this take is kept in memory');
+    });
+}
+
+// Simple in-memory sink for when hod-export.js is missing
+function _plainTakeSink() {
+    const chunks = []; let bytes = 0;
+    return { toFile: false, get bytes() { return bytes; }, add(d) { if (d && d.size) { chunks.push(d); bytes += d.size; } },
+        finish(type) { const blob = new Blob(chunks, { type }); chunks.length = 0; return Promise.resolve({ blob, bytes, error: null }); } };
+}
+
+function beginRecording(exportSet, mimeType, file, extraNote) {
     // Use original video resolution for recording (sharp output)
     let pd = pixelDensity();
     let srcW = videoEl ? (videoEl.videoWidth || videoEl.width) : 0;
@@ -5719,10 +5756,6 @@ function startRecording() {
     }
 
     recordedChunks = [];
-    // Format and quality from Render Settings (the chosen format first, if this browser can make it)
-    const mimeType = window.HODExport
-        ? HODExport.pickMime(exportSet.format, (m) => MediaRecorder.isTypeSupported(m))
-        : (MediaRecorder.isTypeSupported('video/mp4') ? 'video/mp4' : 'video/webm');
     let bitrate = window.HODExport
         ? HODExport.bitrate(exportSet.quality, recordingCanvas.width, recordingCanvas.height)
         : Math.max(20000000, Math.round(recordingCanvas.width * recordingCanvas.height * 16));
@@ -5731,49 +5764,73 @@ function startRecording() {
     try {
         mediaRecorder = new MediaRecorder(combinedStream, { mimeType, videoBitsPerSecond: bitrate });
     } catch (err) {
+        if (file) { try { file.writable.abort(); } catch (e) {} }
         failedRecordingStart(err);
         return;
     }
+    const ext = mimeType.startsWith('video/mp4') ? 'mp4' : 'webm';
     const wantedFmt = exportSet.format === 'mp4' ? 'video/mp4' : 'video/webm';
-    const fmtNote = mimeType.startsWith(wantedFmt) ? '' : ` · this browser can't make ${exportSet.format.toUpperCase()}, so it saves as ${mimeType.startsWith('video/mp4') ? 'MP4' : 'WEBM'}`;
+    const fmtNote = mimeType.startsWith(wantedFmt) ? '' : ` · this browser can't make ${exportSet.format.toUpperCase()}, so it saves as ${ext.toUpperCase()}`;
 
-    // each take keeps its own list, so a quick stop-then-record can't mix two takes into one file
-    const takeChunks = [];
-    recordedChunks = takeChunks;
-    mediaRecorder.ondataavailable = (e) => {
-        if (e.data.size > 0) takeChunks.push(e.data);
-    };
+    // Each take has its own sink, so a quick stop-then-record can't mix two takes into one file.
+    // File takes are written to disk as they record; memory takes stop by themselves before they can crash the tab.
+    const recorder = mediaRecorder;
+    const stopThisTake = (note) => { recordingStopNote = note; if (mediaRecorder === recorder && isRecording) stopRecording(); };
+    const sink = window.HODExport ? HODExport.makeTakeSink({
+        writable: file ? file.writable : null,
+        onLimit: (bytes) => stopThisTake(`stopped by itself at ${HODExport.mb(bytes)} so the tab doesn't run out of memory`),
+        onError: (err) => { console.error('Recording file write failed', err); stopThisTake('the file stopped saving (is the disk full?)'); },
+    }) : _plainTakeSink();
+    recordingStopNote = '';
+    recorder.ondataavailable = (e) => sink.add(e.data);
 
-    mediaRecorder.onstop = () => {
-        lastRecordedBlob = new Blob(takeChunks, { type: mimeType });
-        lastRecordedExt = mimeType.startsWith('video/mp4') ? 'mp4' : 'webm';
-        takeChunks.length = 0;
-        if (recordedChunks === takeChunks) recordedChunks = [];
-        if (ui.btnSave) ui.btnSave.style.borderColor = '#e5e5e5';
-        let tbSaveEl = document.getElementById('tb-save');
-        if (tbSaveEl) tbSaveEl.style.borderColor = '#e5e5e5';
-        if (window.HODExport) {
-            HODExport.syncButtons(false, !!lastRecordedBlob);
-            let mb = lastRecordedBlob ? (lastRecordedBlob.size / 1048576).toFixed(1) : '0';
-            HODExport.say(lastRecordedBlob && lastRecordedBlob.size
-                ? `ready · ${recW}×${recH}, ${lastRecordedExt.toUpperCase()}, ${mb} MB · press SAVE RECORDING`
+    recorder.onstop = () => {
+        sink.finish(mimeType).then(async (res) => {
+            let blob = res.blob;
+            // a file take: hand on the saved file (read from disk, not memory) so Save and Add to orbit still work
+            if (file && !res.error) { try { blob = await file.handle.getFile(); } catch (e) { blob = null; } }
+            lastRecordedBlob = blob && blob.size ? blob : null;
+            lastRecordedExt = ext;
+            if (ui.btnSave) ui.btnSave.style.borderColor = '#e5e5e5';
+            let tbSaveEl = document.getElementById('tb-save');
+            if (tbSaveEl) tbSaveEl.style.borderColor = '#e5e5e5';
+            if (!window.HODExport) return;
+            const note = recordingStopNote ? recordingStopNote + ' · ' : '';
+            recordingStopNote = '';
+            HODExport.syncButtons(isRecording, !!lastRecordedBlob);
+            if (file && res.error) HODExport.say(`${note}${file.name} may be incomplete (${HODExport.mb(res.bytes)} written)`);
+            else if (file) HODExport.say(`${note}saved to ${file.name} · ${recW}×${recH}, ${ext.toUpperCase()}, ${HODExport.mb(res.bytes)}`);
+            else HODExport.say(lastRecordedBlob
+                ? `${note}ready · ${recW}×${recH}, ${ext.toUpperCase()}, ${HODExport.mb(res.bytes)} · press SAVE RECORDING`
                 : 'nothing was recorded · try again');
-        }
+        });
     };
-    mediaRecorder.onerror = (e) => {
+    recorder.onerror = (e) => {
         console.error('Recording error', e && e.error);
-        if (window.HODExport) HODExport.say('recording stopped because of an error · try again');
+        recordingStopNote = 'recording stopped because of an error';
+        if (mediaRecorder === recorder && isRecording) stopRecording();
     };
 
-    // No timeslice — collect all data on stop to avoid chunk boundary quality drops
-    try { mediaRecorder.start(); } catch (err) { mediaRecorder = null; failedRecordingStart(err); return; }
+    // A chunk every second: file takes write as they go, memory takes can be measured (no seams, checked)
+    try { recorder.start(window.HODExport ? HODExport.TIMESLICE_MS : undefined); } catch (err) {
+        mediaRecorder = null;
+        if (file) { try { file.writable.abort(); } catch (e) {} }
+        failedRecordingStart(err); return;
+    }
     isRecording = true;
     recordingStartTime = millis();
     if (ui.btnRecord) { ui.btnRecord.classList.add('recording'); ui.btnRecord.innerHTML = `<svg viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12"/></svg> Stop`; }
     if (ui.tlBtnRecord) { ui.tlBtnRecord.classList.add('recording'); ui.tlBtnRecord.innerHTML = `<svg viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12"/></svg>`; }
     let tbRec = document.getElementById('tb-record');
     if (tbRec) tbRec.classList.add('recording');
-    if (window.HODExport) { HODExport.syncButtons(true, !!lastRecordedBlob); HODExport.say(`recording ${recW}×${recH} at ${exportSet.fps} fps · press STOP when you are done${fmtNote}`); }
+    if (window.HODExport) {
+        HODExport.syncButtons(true, !!lastRecordedBlob);
+        const where = file
+            ? ` · saving to ${file.name} as it records`
+            : ` · kept in memory, stops by itself at ${HODExport.mb(HODExport.MEMORY_LIMIT)} (${HODExport.aboutTime(HODExport.memorySeconds(bitrate))} at this size)`
+              + (HODExport.canSaveWhileRecording() ? '' : ' · this browser can\'t save while recording; use Chrome or Edge for long takes');
+        HODExport.say(`recording ${recW}×${recH} at ${exportSet.fps} fps${where}${fmtNote}${extraNote || ''} · press STOP when you are done`);
+    }
 }
 
 // Recording couldn't start: let go of the capture track and audio link, and say so

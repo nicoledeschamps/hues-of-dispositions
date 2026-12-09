@@ -82,7 +82,7 @@
         const begin = () => {
             if (begun) return; begun = true;
             alignSong();
-            startRecording();
+            startRecording({ inMemory: true });   // pieces are short (under 80 MB): no save dialog mid-piece
             const began = performance.now();
             const tick = () => {
                 const byVideo = videoEl.elt.currentTime - from;

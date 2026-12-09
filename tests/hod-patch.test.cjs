@@ -91,3 +91,12 @@ test('arrange lays the chain out left to right in render order, loose nodes afte
     const loose = M.arrange({ ...graph, edges: graph.edges.filter(e => e.to !== 'dither' && e.from !== 'dither').concat([{ from: 'sepia', to: 'output' }]) });
     assert.ok(loose.nodes.find(n => n.id === 'dither').x > loose.nodes.find(n => n.id === 'output').x);
 });
+test('opening Patch only previews; normal order comes back after deactivate', () => {
+    const {P,c,calls}=engine();
+    P.preview(); assert.equal(P.isActive(),false); P.render(); assert.deepEqual(calls,[]);   // the normal stack still renders
+    assert.deepEqual(M.order(P.graph()).sort(),['dither','sepia']);                          // but Patch can show it
+    const graph=chain();graph.edges=[{from:'source',to:'dither'},{from:'dither',to:'sepia'},{from:'sepia',to:'output'}];
+    P.setGraph(graph); assert.equal(P.isActive(),true); P.render(); assert.deepEqual(calls,['dither','sepia']);
+    calls.length=0; P.deactivate(); assert.equal(P.isActive(),false); P.render(); assert.deepEqual(calls,[]);
+    const r=P.revision(); P.deactivate(); assert.equal(P.revision(),r);
+});

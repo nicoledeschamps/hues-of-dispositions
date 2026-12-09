@@ -7,7 +7,7 @@
     const history = [], future = [];
     const panel = document.createElement('section');
     panel.id = 'hod-patch'; panel.hidden = true; panel.setAttribute('aria-label', 'Patch workspace');
-    panel.innerHTML = `<header class="patch-bar"><div class="patch-heading"><span class="patch-kicker">COMPOSITION / 01</span><h2>Patch</h2></div><div class="patch-tools"><label class="patch-add-label"><span class="sr-only">Add an effect node</span><select id="patch-add"><option value="">+ Add effect</option></select></label><button id="patch-undo" title="Undo patch edit">Undo</button><button id="patch-redo" title="Redo patch edit">Redo</button><button id="patch-layout">Arrange</button><button id="patch-save">Save file</button><label class="patch-file">Open file<input id="patch-file" type="file" accept=".json,application/json"></label><button id="patch-close" aria-label="Close Patch workspace">✕</button></div></header><div class="patch-body"><div class="patch-canvas-wrap"><div class="patch-canvas" tabindex="0" aria-label="Node canvas. Scroll to explore. Connect an output port, then an input port."><div class="patch-world"><svg class="patch-wires" aria-label="Connections"></svg><div class="patch-nodes"></div></div></div><div class="patch-canvas-footer"><span><i class="patch-dot"></i> Image <i class="patch-dot audio"></i> Audio modulation</span><div><button id="patch-zoom-out" aria-label="Zoom out">−</button><output id="patch-zoom">100%</output><button id="patch-zoom-in" aria-label="Zoom in">+</button></div></div></div><aside class="patch-inspector" aria-label="Selected node settings"></aside></div><footer class="patch-status" role="status" aria-live="polite"></footer>`;
+    panel.innerHTML = `<header class="patch-bar"><div class="patch-heading"><span class="patch-kicker">COMPOSITION / 01</span><h2>Patch</h2></div><div class="patch-tools"><label class="patch-add-label"><span class="sr-only">Add an effect node</span><select id="patch-add"><option value="">+ Add effect</option></select></label><button id="patch-undo" title="Undo patch edit">Undo</button><button id="patch-redo" title="Redo patch edit">Redo</button><button id="patch-layout">Arrange</button><button id="patch-stack" title="Stop using the patch order; effects run in the normal stack order again" hidden>Use normal order</button><button id="patch-save">Save file</button><label class="patch-file">Open file<input id="patch-file" type="file" accept=".json,application/json"></label><button id="patch-close" aria-label="Close Patch workspace">✕</button></div></header><div class="patch-body"><div class="patch-canvas-wrap"><div class="patch-canvas" tabindex="0" aria-label="Node canvas. Scroll to explore. Connect an output port, then an input port."><div class="patch-world"><svg class="patch-wires" aria-label="Connections"></svg><div class="patch-nodes"></div></div></div><div class="patch-canvas-footer"><span><i class="patch-dot"></i> Image <i class="patch-dot audio"></i> Audio modulation</span><div><button id="patch-zoom-out" aria-label="Zoom out">−</button><output id="patch-zoom">100%</output><button id="patch-zoom-in" aria-label="Zoom in">+</button></div></div></div><aside class="patch-inspector" aria-label="Selected node settings"></aside></div><footer class="patch-status" role="status" aria-live="polite"></footer>`;
     document.body.append(panel);
     const audioInput = document.createElement('input');
     audioInput.id = 'patch-audio-upload'; audioInput.type = 'file'; audioInput.accept = 'audio/*'; audioInput.className = 'patch-audio-input';
@@ -21,7 +21,8 @@
     function change(fn, message) { try { const before = P.snapshot(); fn(); history.push(before); if (history.length > 40) history.shift(); future.length = 0; P.save(); draw(); if (message) status(message); } catch (error) { status(error.message); } }
     function setOpen(value) {
         open = value; panel.hidden = !open; document.body.classList.toggle('patch-open', open); toggle.setAttribute('aria-expanded', String(open));
-        if (open) { P.activate(); draw(); fit(); status('Connect white ports for image order. Connect a pink band to an effect’s audio port.'); }
+        // Opening only looks: the normal stack stays in charge until something is wired or moved here.
+        if (open) { P.preview(); draw(); fit(); status(P.isActive() ? 'Patch order is in use. "Use normal order" goes back to the stack.' : 'Showing your current stack. Connect white ports to change the image order; connect a pink band to an effect’s audio port.'); }
         else toggle.focus();
     }
     toggle.onclick = () => setOpen(!open); $('#patch-close').onclick = () => setOpen(false);
@@ -32,8 +33,15 @@
     function port(id, direction, type, text, band) {
         return `<button class="patch-port ${type}" data-id="${esc(id)}" data-direction="${direction}" data-type="${type}" ${band ? `data-band="${band}"` : ''} aria-label="${esc(`${P.label(id)} ${text} ${direction}`)}" title="${esc(text)}"><i></i><span>${esc(text)}</span></button>`;
     }
+    function showMode() {
+        const on = P.isActive();
+        $('#patch-stack').hidden = !on;
+        toggle.textContent = on ? '⌘ Patch · on' : '⌘ Patch';
+        toggle.title = on ? 'Effects are running in the patch order' : 'Open Patch';
+    }
     function draw() {
-        P.sync(); const graph = P.graph(), chain = M.order(graph);
+        const keepFocus = nodes.contains(document.activeElement);   // rebuilding the nodes must not drop keyboard focus out of Patch
+        if (P.isActive()) P.sync(); else P.preview(); showMode(); const graph = P.graph(), chain = M.order(graph);
         nodes.innerHTML = graph.nodes.map(n => `<article class="patch-node ${n.id === selected ? 'selected' : ''} ${n.bypass ? 'bypassed' : ''}" data-node="${esc(n.id)}" style="left:${n.x}px;top:${n.y}px"><button class="patch-node-head" data-select="${esc(n.id)}"><span class="patch-node-type">${n.kind === 'source' ? '01 / SOURCE' : n.kind === 'output' ? '03 / OUTPUT' : '02 / EFFECT'}</span><strong>${esc(n.id === 'source' ? 'Video input' : n.id === 'output' ? 'Composition' : P.label(n.id))}</strong><span class="patch-node-state">${n.kind === 'effect' ? n.bypass ? 'Bypassed' : chain.includes(n.id) ? 'In image chain' : 'Disconnected' : n.kind === 'source' ? 'Current video / camera' : 'Preview + recording'}</span></button><div class="patch-image-ports">${n.kind !== 'source' ? port(n.id,'in','image','Image') : '<span></span>'}${n.kind !== 'output' ? port(n.id,'out','image','Image') : '<span></span>'}</div>${n.kind === 'effect' && numericParams(n.id).length ? `<div class="patch-mod-port">${port(n.id,'in','audio','Audio → parameter')}</div>` : ''}</article>`).join('') + `<article class="patch-node patch-audio-node ${selected === 'audio' ? 'selected' : ''}" data-node="audio" style="left:60px;top:190px"><button class="patch-node-head" data-select="audio"><span class="patch-node-type">MODULATION / AUDIO</span><strong>Frequency bands</strong><span class="patch-node-state">${esc(audioLoaded ? (!micActive && !videoAudioActive && window._audioFileName ? window._audioFileName : 'Audio source ready') : 'Upload an audio file below')}</span></button><div class="patch-audio-bands">${['kick','bass','vocal','hats','full'].map(b => port('audio','out','audio',b,b)).join('')}</div><div class="patch-audio-controls"><label class="patch-file" for="patch-audio-upload">${window._audioFileName ? 'Replace audio' : '+ Upload audio'}</label><button class="patch-audio-play" ${!audioElement || audioElement.readyState < 2 || micActive || videoAudioActive ? 'disabled' : ''}>${audioPlaying ? 'Pause audio' : 'Play audio'}</button></div></article>`;
         const width = Math.max(1100, ...graph.nodes.map(n => n.x + 300)), height = Math.max(650, ...graph.nodes.map(n => n.y + 260));
         world.style.width = `${width}px`; world.style.height = `${height}px`; world.style.zoom = zoom;
@@ -41,6 +49,7 @@
         add.querySelectorAll('option').forEach(option => { if (option.value) option.disabled = activeEffects.has(option.value); });
         $('#patch-undo').disabled = !history.length; $('#patch-redo').disabled = !future.length;
         drawWires(); drawInspector(); signature = stateSignature();
+        if (keepFocus) nodes.querySelector(`[data-select="${CSS.escape(selected)}"]`)?.focus({ preventScroll: true });
     }
     function endpoint(id, direction, type, band) {
         const element = [...nodes.querySelectorAll('.patch-port')].find(el => el.dataset.id === id && el.dataset.direction === direction && el.dataset.type === type && (!band || el.dataset.band === band));
@@ -147,7 +156,13 @@
             if (!pending) { status('Choose an output port first.'); return; }
             if (pending.type !== p.type) { status('Image and audio ports have different signal types.'); return; }
             const from = pending;
-            change(() => { if (p.type === 'image') P.setGraph(M.connect(P.graph(),from.id,p.id)); else { const index = fxAudioSync[p.id]?.paramIndex ?? numericParams(p.id)[0]?.index; P.audio(p.id,from.band,index); selected = p.id; } }, 'Connection created.'); pending = null; return;
+            let message = 'Connection created.';
+            if (p.type === 'image') {
+                const name = id => id === 'source' ? 'Video input' : id === 'output' ? 'Composition' : P.label(id);
+                const cut = P.graph().edges.filter(e => (e.to === p.id || e.from === from.id) && !(e.from === from.id && e.to === p.id));
+                if (cut.length) message = `Connected ${name(from.id)} → ${name(p.id)}. This replaced ${cut.map(e => `${name(e.from)} → ${name(e.to)}`).join(' and ')} (Undo brings it back).`;
+            }
+            change(() => { if (p.type === 'image') P.setGraph(M.connect(P.graph(),from.id,p.id)); else { const index = fxAudioSync[p.id]?.paramIndex ?? numericParams(p.id)[0]?.index; P.audio(p.id,from.band,index); selected = p.id; } }, message); pending = null; return;
         }
         const head = e.target.closest('[data-select]'); if (head) select(head.dataset.select);
     };
@@ -162,12 +177,26 @@
         if (Math.abs(dx)+Math.abs(dy) < 4 && !drag.moved) return;
         drag.moved = true; n.x = Math.max(12,drag.startX+dx); n.y = Math.max(12,drag.startY+dy); drag.el.style.left = `${n.x}px`; drag.el.style.top = `${n.y}px`; drawWires();
     };
-    function endDrag() { if (!drag) return; if (drag.moved) { history.push(drag.before); future.length = 0; P.save(); } drag = null; draw(); }
+    function endDrag() { if (!drag) return; const moved = drag.moved; if (moved) { history.push(drag.before); future.length = 0; P.save(); } drag = null; if (moved) draw(); }
     nodes.onpointerup = endDrag; nodes.onpointercancel = endDrag;
-    panel.onkeydown = e => { e.stopPropagation(); if (e.key === 'Escape') { if (pending) { pending = null; status('Connection cancelled.'); } else setOpen(false); } };
+    function undo() { if (!history.length) return; future.push(P.snapshot()); P.restore(history.pop()); draw(); status('Undid patch edit.'); }
+    function redo() { if (!future.length) return; history.push(P.snapshot()); P.restore(future.pop()); draw(); status('Redid patch edit.'); }
+    panel.onkeydown = e => {
+        e.stopPropagation();
+        const typing = e.target.matches('input, select, textarea, [contenteditable]');
+        const cmd = e.metaKey || e.ctrlKey, key = e.key.toLowerCase();
+        if (e.key === 'Escape') { if (pending) { pending = null; status('Connection cancelled.'); } else setOpen(false); }
+        else if (cmd && !typing && key === 'z') { e.preventDefault(); if (e.shiftKey) redo(); else undo(); }
+        else if (cmd && !typing && key === 'y') { e.preventDefault(); redo(); }
+        else if ((e.key === 'Delete' || e.key === 'Backspace') && !typing && !e.target.closest('.patch-wires')) {
+            const n = P.graph().nodes.find(n => n.id === selected);
+            if (n && n.kind === 'effect') { e.preventDefault(); const name = P.label(n.id); selected = 'source'; change(() => P.remove(n.id), `${name} removed. Its neighbours have been reconnected.`); }
+        }
+    };
     panel.onkeyup = e => e.stopPropagation();
-    $('#patch-undo').onclick = () => { if (!history.length) return; future.push(P.snapshot()); P.restore(history.pop()); draw(); status('Undid patch edit.'); };
-    $('#patch-redo').onclick = () => { if (!future.length) return; history.push(P.snapshot()); P.restore(future.pop()); draw(); status('Redid patch edit.'); };
+    $('#patch-undo').onclick = undo;
+    $('#patch-redo').onclick = redo;
+    $('#patch-stack').onclick = () => change(() => P.deactivate(), 'Back to the normal effect order. Your patch layout is kept; wire something here to use it again.');
     $('#patch-layout').onclick = () => change(() => { P.setGraph(M.arrange(P.graph())); canvas.scrollTo(0,0); fit(); }, 'Nodes arranged in render order.');
     // Opening Patch: shrink the view so the whole chain fits across (never below 50%).
     function fit() {
@@ -180,7 +209,13 @@
     $('#patch-save').onclick = () => { const url = URL.createObjectURL(new Blob([JSON.stringify(P.snapshot(),null,2)],{type:'application/json'})); const a=document.createElement('a'); a.href=url; a.download='hues-patch.json'; a.click(); setTimeout(()=>URL.revokeObjectURL(url),1000); status('Patch saved with effect settings and audio mappings. Media is not included.'); };
     $('#patch-file').onchange = async e => { const file=e.target.files[0]; if (!file) return; try { if (file.size > 1024*1024) throw Error('Patch files must be smaller than 1 MB.'); const value=JSON.parse(await file.text()); change(()=>P.restore(value),'Patch opened. Load its video or audio separately.'); } catch(error) { status(error.message); } e.target.value=''; };
     function stateSignature() { return JSON.stringify([audioLoaded,window._audioFileName,micActive,videoAudioActive,P.graph(),[...activeEffects],[...hiddenEffects],Object.entries(fxAudioSync).map(([id,c])=>[id,c.enabled,c.band,c.paramIndex])]); }
-    setInterval(() => { const audioPlay = nodes.querySelector('.patch-audio-play'); if (open && audioPlay) audioPlay.textContent = audioPlaying ? 'Pause audio' : 'Play audio'; if (!P.isActive()) return; P.sync(); if (open && !drag && !panel.contains(document.activeElement) && stateSignature() !== signature) draw(); else if (open && !drag && stateSignature() !== signature && !document.activeElement?.matches('input,select')) draw(); },300);
+    setInterval(() => {
+        if (document.hidden) return;
+        if (!open) { if (P.isActive()) { P.sync(); showMode(); } return; }   // closed: only keep a patch that's in use in step
+        const audioPlay = nodes.querySelector('.patch-audio-play'); if (audioPlay) audioPlay.textContent = audioPlaying ? 'Pause audio' : 'Play audio';
+        if (P.isActive()) P.sync(); else P.preview();
+        if (open && !drag && !panel.contains(document.activeElement) && stateSignature() !== signature) draw(); else if (open && !drag && stateSignature() !== signature && !document.activeElement?.matches('input,select')) draw();
+    }, 300);
     // A saved patch is available explicitly, so opening the app never replaces a current stack.
     let saved = null; try { saved = localStorage.getItem('hod-patch-v1'); } catch (_) {}
     if (saved) { const load=document.createElement('button'); load.textContent='Restore saved'; load.onclick=()=>{ try { change(()=>P.restore(JSON.parse(saved)),'Saved patch restored.'); } catch(error) { status(error.message); } }; $('.patch-tools').insertBefore(load,$('#patch-save')); }

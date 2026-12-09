@@ -35,3 +35,69 @@ test('60 fps pacer takes every frame', () => {
   for (let i = 0; i < 120; i++) if (due(i * 1000 / 60)) n++;
   assert.ok(n >= 118, String(n));
 });
+
+// ---------- long takes ----------
+const fakeWritable = (opts = {}) => {
+  const w = { written: [], closed: false, aborted: false };
+  w.write = async (b) => { await new Promise((r) => setTimeout(r, opts.delay || 0)); if (opts.failAt != null && w.written.length === opts.failAt) throw new Error('disk full'); w.written.push(b); };
+  w.close = async () => { w.closed = true; };
+  w.abort = async () => { w.aborted = true; };
+  return w;
+};
+const chunk = (n, tag) => { const b = new Blob([Buffer.alloc(n, tag || 1)]); return b; };
+
+test('file take: every chunk is written in order, nothing kept, file closed on finish', async () => {
+  const w = fakeWritable({ delay: 2 });
+  const sink = X.makeTakeSink({ writable: w });
+  const parts = [chunk(10, 1), chunk(20, 2), chunk(30, 3)];
+  parts.forEach((p) => sink.add(p));
+  sink.add(new Blob([]));                       // empty chunks are skipped
+  const res = await sink.finish('video/webm');
+  assert.strictEqual(sink.toFile, true);
+  assert.deepStrictEqual(w.written, parts);
+  assert.strictEqual(w.closed, true);
+  assert.strictEqual(res.blob, null);
+  assert.strictEqual(res.bytes, 60);
+  assert.strictEqual(res.error, null);
+});
+
+test('file take: a failed write is reported once, the file is aborted, later chunks are dropped', async () => {
+  const w = fakeWritable({ failAt: 1 }); let errors = 0;
+  const sink = X.makeTakeSink({ writable: w, onError: () => { errors++; } });
+  sink.add(chunk(5)); sink.add(chunk(5)); sink.add(chunk(5));
+  const res = await sink.finish('video/webm');
+  sink.add(chunk(5));
+  assert.strictEqual(errors, 1);
+  assert.strictEqual(w.aborted, true);
+  assert.strictEqual(w.closed, false);
+  assert.ok(res.error && /disk full/.test(res.error.message));
+});
+
+test('memory take: one blob at the end, and the limit fires once', async () => {
+  let hits = 0;
+  const sink = X.makeTakeSink({ limit: 25, onLimit: () => { hits++; } });
+  sink.add(chunk(10)); sink.add(chunk(10)); assert.strictEqual(hits, 0);
+  sink.add(chunk(10)); sink.add(chunk(10));
+  assert.strictEqual(hits, 1);
+  const res = await sink.finish('video/mp4');
+  assert.strictEqual(sink.toFile, false);
+  assert.strictEqual(res.blob.size, 40);
+  assert.strictEqual(res.blob.type, 'video/mp4');
+});
+
+test('memory limit is about 1.5 GB and the time estimate follows the bitrate', () => {
+  assert.strictEqual(X.MEMORY_LIMIT, 1.5 * 1024 ** 3);
+  const fourK = X.bitrate('high', 3840, 2160), hd = X.bitrate('high', 1920, 1080);
+  assert.ok(X.memorySeconds(fourK) < X.memorySeconds(hd));
+  assert.ok(X.memorySeconds(fourK) > 60 && X.memorySeconds(fourK) < 300, String(X.memorySeconds(fourK)));
+  assert.strictEqual(X.aboutTime(45), 'about 45 s');
+  assert.strictEqual(X.aboutTime(600), 'about 10 min');
+});
+
+test('take names carry the date and extension', () => {
+  assert.strictEqual(X.takeName('mp4', new Date(2026, 0, 2, 3, 4, 5)), 'hues-of-dispositions-2026-01-02_030405.mp4');
+});
+test('sizes read as MB, or GB from 1 GB up', () => {
+  assert.strictEqual(X.mb(1.5 * 1048576), '1.5 MB');
+  assert.strictEqual(X.mb(X.MEMORY_LIMIT), '1.5 GB');
+});
