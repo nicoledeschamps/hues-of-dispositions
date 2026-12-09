@@ -300,7 +300,8 @@ function updateMultiBandBeats() {
             let stddev = Math.sqrt(sqSum / band.fluxHistory.length);
             let threshold = mean + FLUX_SENSITIVITY * stddev;
 
-            if (flux > threshold && now - band.lastBeat > band.cooldown) {
+            const gap = window.HODFlashSafe ? HODFlashSafe.beatGap(band.cooldown) : band.cooldown; // flash-safe: 3 a second at most
+            if (flux > threshold && now - band.lastBeat > gap) {
                 band.intensity = 1.0;
                 band.lastBeat = now;
 

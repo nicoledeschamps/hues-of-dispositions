@@ -1687,6 +1687,12 @@ class ShaderFXPipeline {
     _compileShader(type, source) {
         const gl = this.gl;
         const shader = gl.createShader(type);
+        // flash-safe mode: random patterns that re-roll with time (glitch, noise, ntsc...) get a cap on
+        // how often they may re-roll. u_reseedMax 0 means no cap, so passes that never set it are unchanged.
+        if (type === gl.FRAGMENT_SHADER && /floor\(u_time \* /.test(source)) {
+            source = source.replace(/floor\(u_time \* ([^)]+)\)/g, 'floor(u_time * (u_reseedMax > 0.0 ? min($1, u_reseedMax) : $1))');
+            source = source.replace(/(precision [a-z]+ float;)/, '$1\nuniform float u_reseedMax;');
+        }
         gl.shaderSource(shader, source);
         gl.compileShader(shader);
         if (!gl.getShaderParameter(shader, gl.COMPILE_STATUS)) {
@@ -1783,6 +1789,8 @@ class ShaderFXPipeline {
             gl.uniform1f(entry.uniforms['u_time'].location, performance.now() / 1000.0);
         if (entry.uniforms['u_opacity'])
             gl.uniform1f(entry.uniforms['u_opacity'].location, opacity);
+        if (entry.uniforms['u_reseedMax'])
+            gl.uniform1f(entry.uniforms['u_reseedMax'].location, window.HODFlashSafe ? HODFlashSafe.reseedMax() : 0);
         gl.bindVertexArray(this.quadVAO);
         gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
         gl.bindVertexArray(null);
@@ -2387,7 +2395,7 @@ function registerCoreShaderEffects() {
             shaderFX.setUniform('feedback','u_decay',feedbackDecay/100);
             shaderFX.setUniform('feedback','u_zoom',feedbackZoom*0.01);
             shaderFX.setUniform('feedback','u_rotation',feedbackRotation*Math.PI/180*0.15);
-            shaderFX.setUniform('feedback','u_hueShift',feedbackHueShift/360);
+            shaderFX.setUniform('feedback','u_hueShift',(window.HODFlashSafe ? HODFlashSafe.hueStep(feedbackHueShift) : feedbackHueShift)/360);
         }},
         { name:'timewarp', frag:FRAG_TIMEWARP, sync:()=>{
             shaderFX.setUniform('timewarp','u_speed',timewarpSpeed/100);

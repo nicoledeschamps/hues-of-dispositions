@@ -1,0 +1,153 @@
+// Flash-safe mode: on by default. Every finished frame passes through here before the screen, a
+// recording or the projector sees it. Large areas of the picture may only change brightness (or
+// saturated red) slowly; a faster jump is blended with the frame before it, so a strobe becomes a
+// gentle fade. At 0.6 per second a 10% change takes a sixth of a second, which keeps any flashing
+// under 3 a second (the WCAG 2.3.1 limit). Ordinary movement inside an area is left alone.
+// Also used by: hod-audio.js (beat spacing), hod-core.js (FLASH overlay), hod-shader-fx.js (reseeds).
+(function () {
+    'use strict';
+
+    const RATE = 0.6;            // most a region's brightness may change per second, 0..1 scale
+    const COLS = 3, ROWS = 3;    // each region is a ninth of the frame
+    const SAMPLE_W = 48, SAMPLE_H = 36;
+    const BEAT_GAP_MS = 333;     // beats can't drive the picture more than 3 times a second
+    const RESEED_MAX = 3;        // random patterns (glitch, noise) re-roll at most 3 times a second
+    const FLASH_ALPHA_MAX = 40;  // the beat FLASH overlay, out of 255 (was up to 160)
+    const KEY = 'hod-flash-safe';
+
+    // Pure: region stats from RGBA samples. Returns [luma..., red...] per region, 0..1.
+    function regionStats(data, w, h, cols = COLS, rows = ROWS) {
+        const n = cols * rows, luma = new Float32Array(n), red = new Float32Array(n), count = new Float32Array(n);
+        for (let y = 0; y < h; y++) {
+            const ry = Math.min(rows - 1, Math.floor(y * rows / h));
+            for (let x = 0; x < w; x++) {
+                const i = (y * w + x) * 4, r = data[i], g = data[i + 1], b = data[i + 2];
+                const k = ry * cols + Math.min(cols - 1, Math.floor(x * cols / w));
+                luma[k] += (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255;
+                red[k] += Math.max(0, r - (g + b) / 2) / 255;
+                count[k]++;
+            }
+        }
+        for (let k = 0; k < n; k++) { luma[k] /= count[k] || 1; red[k] /= count[k] || 1; }
+        return { luma, red };
+    }
+
+    // Pure: how much of the previous frame to keep so no region moves faster than rate*dt.
+    function holdAmount(shown, next, dt, rate = RATE) {
+        const step = rate * Math.min(Math.max(dt, 0), 0.1);
+        let worst = 0;
+        for (let k = 0; k < next.luma.length; k++) {
+            worst = Math.max(worst, Math.abs(next.luma[k] - shown.luma[k]), Math.abs(next.red[k] - shown.red[k]));
+        }
+        if (worst <= step) return 0;
+        return Math.min(0.99, 1 - step / worst);
+    }
+
+    // Pure: the stats of the blended frame.
+    function blend(shown, next, hold) {
+        const mix = (a, b) => a.map((v, k) => hold * v + (1 - hold) * b[k]);
+        return { luma: mix(shown.luma, next.luma), red: mix(shown.red, next.red) };
+    }
+
+    const readSetting = () => {
+        try {
+            const saved = localStorage.getItem(KEY);
+            // off only if the person turned it off, and never when the device asks for reduced motion
+            if (saved === 'off') return !!(window.matchMedia && matchMedia('(prefers-reduced-motion: reduce)').matches);
+        } catch (_) {}
+        return true;
+    };
+
+    let on = true, shown = null, held = null, heldCtx = null, sample = null, sampleCtx = null, last = 0;
+    const state = { lastHold: 0, framesHeld: 0 };
+
+    function reset() { shown = null; }
+
+    // Called at the end of draw(), after everything is on the canvas and before it is recorded.
+    function apply(canvas) {
+        if (!on || !canvas || !canvas.width) { shown = null; return; }
+        const now = performance.now(), dt = last ? (now - last) / 1000 : 1 / 60; last = now;
+        if (!sample) {
+            sample = document.createElement('canvas'); sample.width = SAMPLE_W; sample.height = SAMPLE_H;
+            sampleCtx = sample.getContext('2d', { willReadFrequently: true });
+            held = document.createElement('canvas'); heldCtx = held.getContext('2d');
+        }
+        if (held.width !== canvas.width || held.height !== canvas.height) {
+            held.width = canvas.width; held.height = canvas.height; shown = null;
+        }
+        sampleCtx.drawImage(canvas, 0, 0, SAMPLE_W, SAMPLE_H);
+        const next = regionStats(sampleCtx.getImageData(0, 0, SAMPLE_W, SAMPLE_H).data, SAMPLE_W, SAMPLE_H);
+        const ctx = canvas.getContext('2d');
+        if (shown) {
+            const hold = holdAmount(shown, next, dt);
+            state.lastHold = hold;
+            if (hold > 0) {
+                state.framesHeld++;
+                ctx.save(); ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.globalAlpha = hold; ctx.globalCompositeOperation = 'source-over';
+                ctx.drawImage(held, 0, 0); ctx.restore();
+                shown = blend(shown, next, hold);
+            } else shown = next;
+        } else shown = next;
+        heldCtx.globalCompositeOperation = 'copy';
+        heldCtx.drawImage(canvas, 0, 0);
+    }
+
+    const SHIELD = '<svg class="fs-short" viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path d="M12 3l7 3v5c0 4.5-3 8.3-7 10-4-1.7-7-5.5-7-10V6z" fill="none" stroke="currentColor" stroke-width="1.8"/>';
+    function badgeHTML() {
+        return on ? '<span class="fs-full">flash-safe on</span>' + SHIELD + '<path d="M8.5 12l2.5 2.5 4.5-5" fill="none" stroke="currentColor" stroke-width="1.8"/></svg>'
+                  : '<span class="fs-full">flash-safe off</span>' + SHIELD + '<path d="M12 8v5M12 16v.5" fill="none" stroke="currentColor" stroke-width="1.8"/></svg>';
+    }
+
+    function setOn(value, remember = true) {
+        on = !!value; reset();
+        if (remember) { try { localStorage.setItem(KEY, on ? 'on' : 'off'); } catch (_) {} }
+        const b = document.getElementById('flash-safe-btn');
+        if (b) {
+            b.innerHTML = badgeHTML(); b.setAttribute('aria-pressed', String(on));
+            b.setAttribute('aria-label', on ? 'Flash-safe mode on' : 'Flash-safe mode off');
+            b.classList.toggle('is-off', !on);
+        }
+        document.body && document.body.classList.toggle('flash-safe', on);
+    }
+
+    function addSwitch() {
+        const host = document.getElementById('patch-toggle');
+        if (!host || document.getElementById('flash-safe-btn')) return;
+        const b = document.createElement('button');
+        b.id = 'flash-safe-btn'; b.type = 'button'; b.className = 'tb-btn';
+        b.title = 'Flash-safe mode softens sudden brightness changes and spaces out beat reactions, so the picture never flashes more than 3 times a second. Applies to the screen, recordings and the projector.';
+        b.style.cssText = 'width:auto;padding:0 10px;font-size:11px;white-space:nowrap;margin-right:6px';
+        b.onclick = () => {
+            if (on) {
+                const ok = window.confirm('Turn off flash-safe mode?\n\nSome effects and music settings can then flash quickly. That can trigger seizures in people with photosensitive epilepsy, including anyone who watches what you record.');
+                if (!ok) return;
+                setOn(false);
+            } else setOn(true);
+        };
+        host.parentElement.insertBefore(b, host);
+        const css = document.createElement('style');
+        css.textContent = '#flash-safe-btn{color:#9fd4b4;border-color:rgba(159,212,180,.4)}#flash-safe-btn.is-off{color:#f3d6a0;border-color:rgba(243,214,160,.5)}'
+            + '.fs-short{display:none}'
+            + '@media (max-width:600px){#top-bar #flash-safe-btn{width:32px!important;min-width:32px!important;padding:0!important;margin-right:2px;display:inline-flex;align-items:center;justify-content:center}.fs-full{display:none}.fs-short{display:inline}}'
+            + '@media (max-width:400px){#top-bar .tb-brand::after{display:none}}';
+        document.head.append(css);
+        setOn(on, false);
+    }
+
+    const api = {
+        RATE, BEAT_GAP_MS, RESEED_MAX, FLASH_ALPHA_MAX,
+        regionStats, holdAmount, blend,
+        apply, reset, setOn,
+        get on() { return on; }, state,
+        beatGap: (ms) => (on ? Math.max(ms, BEAT_GAP_MS) : ms),
+        flashAlpha: (a) => (on ? Math.min(a, FLASH_ALPHA_MAX) : a),
+        reseedMax: () => (on ? RESEED_MAX : 0),
+        hueStep: (deg) => (on ? Math.min(deg, 3) : deg),
+    };
+    if (typeof module !== 'undefined') module.exports = api;
+    if (typeof window === 'undefined') return;
+    window.HODFlashSafe = api;
+    on = readSetting();
+    if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', addSwitch);
+    else addSwitch();
+})();

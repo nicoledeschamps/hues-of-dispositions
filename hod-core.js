@@ -2531,13 +2531,15 @@ function draw() {
     if (audioSync && audioSyncTarget === 'flash' && beatIntensity > 0.02 && beatFlashVisible) {
         push();
         noStroke();
-        fill(255, beatIntensity * 160);
+        fill(255, window.HODFlashSafe ? HODFlashSafe.flashAlpha(beatIntensity * 160) : beatIntensity * 160);
         rectMode(CORNER);
         rect(0, 0, width, height);
         pop();
     }
 
 
+    // flash-safe mode: soften sudden brightness changes before the screen, recording or projector see the frame
+    if (window.HODFlashSafe) HODFlashSafe.apply(drawingContext.canvas);
 
     cursor();
     renderMiniSpectrum();

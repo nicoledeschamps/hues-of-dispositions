@@ -107,7 +107,8 @@
             grid.parentElement.insertBefore(note, grid);
         }
         note.hidden = false;
-        note.textContent = '⚠ ' + (FX_UI_CONFIG?.[id]?.label || id) + ' can flash: ' + why + '.';
+        const softened = window.HODFlashSafe && HODFlashSafe.on ? ' Flash-safe mode is on and softens this.' : ' Flash-safe mode is off.';
+        note.textContent = '⚠ ' + (FX_UI_CONFIG?.[id]?.label || id) + ' can flash: ' + why + '.' + softened;
         note.title = 'Take care if you or your viewers are sensitive to flashing light (photosensitive epilepsy).';
     }
 
