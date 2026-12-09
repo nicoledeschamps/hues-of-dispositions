@@ -2533,7 +2533,7 @@ function draw() {
         noStroke();
         fill(255, window.HODFlashSafe ? HODFlashSafe.flashAlpha(beatIntensity * 160) : beatIntensity * 160);
         rectMode(CORNER);
-        rect(0, 0, width, height);
+        rect(videoX, videoY, videoW, videoH); // only the video, never the whole screen around it
         pop();
     }
 
