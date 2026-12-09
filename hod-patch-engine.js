@@ -53,9 +53,10 @@ const HODPatch = (() => {
         try {
             for (let i = 0; i < chain.length;) {
                 const id = chain[i];
-                if (gpuReady && SHADER_EFFECT_REGISTRY[id]) {
+                const onGpu = (x) => SHADER_EFFECT_REGISTRY[x] && !(typeof gpuSkips === 'function' && gpuSkips(x));
+                if (gpuReady && onGpu(id)) {
                     const group = [];
-                    while (i < chain.length && SHADER_EFFECT_REGISTRY[chain[i]]) group.push(chain[i++]);
+                    while (i < chain.length && onGpu(chain[i])) group.push(chain[i++]);
                     shaderFX.activeEffects = new Set(group);
                     shaderFX.setEffectChain(group);
                     for (const effect of group) SHADER_EFFECT_REGISTRY[effect].sync();

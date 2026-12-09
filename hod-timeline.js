@@ -1502,6 +1502,7 @@ function applyTimelineEffects() {
         restoreEffectParams(seg.effect, lerpedParams);
         // Skip CPU function for effects handled by GPU shader pipeline
         let isGPU = typeof SHADER_EFFECT_REGISTRY !== 'undefined' && SHADER_EFFECT_REGISTRY[seg.effect] &&
+                     !(typeof gpuSkips === 'function' && gpuSkips(seg.effect)) &&
                      typeof shaderFX !== 'undefined' && shaderFX.ready && shaderFX.enabled;
         if (!isGPU) {
             let fn = EFFECT_FN_MAP[seg.effect];

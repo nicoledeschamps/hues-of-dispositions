@@ -503,20 +503,12 @@ function applyPerEffectAudioSync() {
         cfg.smoothedValue += (energy - cfg.smoothedValue) * rate;
 
         // Find slider min/max from FX_UI_CONFIG
-        let uiCfg = FX_UI_CONFIG[effectName];
-        let minVal = 0, maxVal = 100;
-        let sliderSid = null, valId = null;
-        if (uiCfg) {
-            let pName = p.v.replace(/([A-Z])/g, '-$1').toLowerCase();
-            for (let c = 0; c < uiCfg.controls.length; c++) {
-                let ctrl = uiCfg.controls[c];
-                if (ctrl.type === 'slider' && ctrl.sid && ctrl.sid.includes(pName)) {
-                    minVal = ctrl.min; maxVal = ctrl.max;
-                    sliderSid = ctrl.sid; valId = ctrl.vid;
-                    break;
-                }
-            }
-        }
+        // The parameter's real slider range. No slider found: leave it alone rather than guess 0..100.
+        if (cfg._ctrlFor !== cfg.paramIndex) { cfg._ctrl = findParamControl(effectName, p); cfg._ctrlFor = cfg.paramIndex; }
+        let ctrl = cfg._ctrl;
+        if (!ctrl) continue;
+        let minVal = ctrl.min, maxVal = ctrl.max;
+        let sliderSid = ctrl.sid, valId = ctrl.vid;
 
         // Modulate: lerp from baseline toward max using smoothed energy
         let baseVal = cfg._baseValue;

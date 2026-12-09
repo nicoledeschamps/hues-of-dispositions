@@ -31,6 +31,7 @@
     ">
     <title>Hues of Dispositions · orbit studio</title>
     <link rel="icon" type="image/svg+xml" href="favicon.svg">
+    <script src="hod-desktop-only.js?v=20261209-desk"></script>
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link href="https://fonts.googleapis.com/css2?family=Commit+Mono:wght@400;700&family=Inter:wght@400;500;600&family=Playfair+Display:wght@400;500&display=swap" rel="stylesheet">
     <script src="https://cdnjs.cloudflare.com/ajax/libs/p5.js/1.9.0/p5.min.js"></script>
@@ -6041,11 +6042,11 @@
                     <button class="selector-btn" data-value="particle" title="Particle emitter">PARTICLE</button>
                     <button class="selector-btn" data-value="label2" title="Pill chip with coords">LABEL2</button>
                     <button class="selector-btn" data-value="backdrop" title="Filled backdrop">BACKDROP</button>
-                    <button class="selector-btn" data-value="email" title="One rejection email follows a tracked blob">EMAIL</button>
+                    <button class="selector-btn" data-value="email" title="One of your pictures follows a tracked blob">PICTURES</button>
                 </div>
                 <div class="control-group" id="email-blob-controls" hidden style="margin-top:10px;">
-                    <span class="hint-text">One email follows one tracked blob. Use Previous and Next to change the email; Hold Position keeps it still.</span>
-                    <span id="email-blob-current" role="status" aria-live="polite" style="display:block;font-size:var(--font-xs);color:var(--text-primary);margin:6px 0;">No email selected</span>
+                    <span class="hint-text">One picture follows one tracked blob. Use Previous and Next to change the picture; Hold Position keeps it still.</span>
+                    <span id="email-blob-current" role="status" aria-live="polite" style="display:block;font-size:var(--font-xs);color:var(--text-primary);margin:6px 0;">No picture selected</span>
                     <div class="selector-row selector-wrap">
                         <button class="selector-btn" id="email-blob-prev" type="button" disabled>PREVIOUS</button>
                         <button class="selector-btn" id="email-blob-next" type="button" disabled>NEXT</button>
@@ -6054,9 +6055,9 @@
                     <div class="selector-row selector-wrap" style="margin-top:6px;">
                         <label class="selector-btn" for="email-blob-files">LOAD IMAGES</label>
                         <input id="email-blob-files" type="file" accept="image/png,image/jpeg,image/webp" multiple hidden>
-                        <button class="selector-btn" id="email-blob-reload" type="button">LOCAL COLLECTION</button>
+                        <button class="selector-btn" id="email-blob-reload" type="button" hidden>LOCAL COLLECTION</button>
                     </div>
-                    <span id="email-blob-status" role="status" aria-live="polite" style="display:block;font-size:var(--font-xs);color:var(--text-muted);margin:8px 0;">Choose EMAIL to load your local collection.</span>
+                    <span id="email-blob-status" role="status" aria-live="polite" style="display:block;font-size:var(--font-xs);color:var(--text-muted);margin:8px 0;">Use LOAD IMAGES to choose your pictures.</span>
                     <label for="email-blob-size">Card Width <span class="value-display" id="email-blob-size-value">32%</span></label>
                     <input id="email-blob-size" type="range" min="5" max="70" step="1" value="32">
                     <span class="hint-text">Width as a percentage of the video. Images stay local to this browser.</span>
@@ -7434,14 +7435,14 @@
 
 <!-- App modules (order matters: core → fx → audio → timeline → mask → tracking) -->
 <script src="hod-flash-safe.js?v=20261208-safe"></script>
-<script src="hod-core.js?v=20261208-safe2"></script>
-<script src="hod-fx.js?v=20261119-sphere"></script>
-<script src="hod-shader-fx.js?v=20261208-safe"></script>
+<script src="hod-core.js?v=20261209-exp"></script>
+<script src="hod-fx.js?v=20261209-gpu"></script>
+<script src="hod-shader-fx.js?v=20261209-gpu"></script>
 <script src="hod-overlay.js?v=20260419"></script>
-<script src="hod-audio.js?v=20261208-safe"></script>
-<script src="hod-timeline.js?v=20261208-tl4"></script>
+<script src="hod-audio.js?v=20261209-gpu"></script>
+<script src="hod-timeline.js?v=20261209-gpu"></script>
 <script src="hod-mask.js?v=20260419"></script>
-<script src="hod-email-blobs.js?v=20260910d"></script>
+<script src="hod-email-blobs.js?v=20261209-pics"></script>
 <script src="hod-tracking.js?v=20260910d"></script>
 <script src="hod-hands.js?v=20260422e"></script>
 <script src="hod-region-fx.js?v=20260709"></script>
@@ -7449,10 +7450,11 @@
 <script src="hod-person-mask.js?v=20261119-person"></script>
 <script src="hod-particle-sphere.js?v=20261119-person"></script>
 <script src="hod-patch-model.js?v=20261208-patch"></script>
-<script src="hod-patch-engine.js?v=20261208-patch"></script>
+<script src="hod-patch-engine.js?v=20261209-gpu"></script>
 <script src="hod-patch-ui.js?v=20261208-patch"></script>
 <script src="hod-orbit.js?v=20261208-orbit"></script>
 <script src="hod-flash.js?v=20261208-safe"></script>
+<script src="hod-export.js?v=20261209-exp"></script>
 <script src="hod-piece.js?v=20261208-tl3"></script>
 <script src="hod-patch-layout.js?v=20261119-workspace"></script>
 <script src="hod-patch-preview.js?v=20261119-preview"></script>

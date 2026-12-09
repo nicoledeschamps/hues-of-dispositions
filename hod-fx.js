@@ -100,7 +100,7 @@ function applyActiveEffects() {
         typeof SHADER_EFFECT_REGISTRY !== 'undefined') {
         _cpuOnlyEffects = new Set();
         for (const name of activeEffects) {
-            if (!SHADER_EFFECT_REGISTRY[name]) _cpuOnlyEffects.add(name);
+            if (!SHADER_EFFECT_REGISTRY[name] || (typeof gpuSkips === 'function' && gpuSkips(name))) _cpuOnlyEffects.add(name);
         }
         if (_cpuOnlyEffects.size === 0) { _cpuOnlyEffects = null; return; }
     }
@@ -2136,12 +2136,16 @@ function randomizeEffect(effectName) {
             allSliders.forEach(s => {
                 if (s.id && s.id.includes(p.v.replace(/([A-Z])/g, '-$1').toLowerCase())) matched = s;
             });
+            if (!matched && typeof findParamControl === 'function') {
+                let ctrl = findParamControl(effectName, p);
+                if (ctrl) matched = document.getElementById(ctrl.sid) || { min: ctrl.min, max: ctrl.max, step: ctrl.step };
+            }
             if (matched) {
                 let min = parseFloat(matched.min), max = parseFloat(matched.max);
                 val = min + Math.random() * (max - min);
                 val = parseFloat(matched.step) < 1 ? Math.round(val * 10) / 10 : Math.round(val);
             } else {
-                val = def * (0.5 + Math.random());
+                return;   // no slider to read a range from: leave this one as it is rather than guess
             }
         }
         p.s(val);

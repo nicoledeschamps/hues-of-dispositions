@@ -40,6 +40,10 @@ uniform vec2 u_resolution;
 uniform float u_intensity;
 uniform float u_threshold;
 uniform float u_radius;
+uniform float u_spread;     // 0..1 (0.5 = starting value): how far the glow reaches
+uniform float u_exposure;   // 1.0 = starting value
+uniform float u_blend;      // 0 add, 1 screen, 2 soft light
+uniform float u_anamorphic; // 1 = wide horizontal streaks only
 uniform float u_opacity;
 out vec4 fragColor;
 float gaussian(float x, float sigma) {
@@ -48,14 +52,15 @@ float gaussian(float x, float sigma) {
 void main() {
     vec4 orig = texture(u_texture, v_texCoord);
     vec2 texel = 1.0 / u_resolution;
-    float sigma = u_radius * 8.0;
+    float sigma = u_radius * 8.0 * (0.5 + u_spread);
+    float hWide = u_anamorphic > 0.5 ? 3.0 : 1.0;
     const int samples = 16;
     vec3 bloom = vec3(0.0);
     float totalW = 0.0;
     // Horizontal pass samples
     for (int i = -samples; i <= samples; i++) {
         float offset = float(i) * sigma / float(samples);
-        vec2 uv = v_texCoord + vec2(offset * texel.x, 0.0);
+        vec2 uv = v_texCoord + vec2(offset * hWide * texel.x, 0.0);
         vec3 s = texture(u_texture, uv).rgb;
         float lum = dot(s, vec3(0.2126, 0.7152, 0.0722));
         if (lum > u_threshold) {
@@ -63,8 +68,9 @@ void main() {
             bloom += s * w; totalW += w;
         }
     }
-    // Vertical pass samples
+    // Vertical pass samples (none for anamorphic: horizontal light streaks)
     for (int i = -samples; i <= samples; i++) {
+        if (u_anamorphic > 0.5) break;
         float offset = float(i) * sigma / float(samples);
         vec2 uv = v_texCoord + vec2(0.0, offset * texel.y);
         vec3 s = texture(u_texture, uv).rgb;
@@ -75,10 +81,21 @@ void main() {
         }
     }
     if (totalW > 0.0) bloom /= totalW;
-    vec3 result = orig.rgb + bloom * u_intensity * 1.5;
-    // Reinhard tone mapping to prevent harsh clipping
-    result = result / (result + vec3(1.0));
-    result *= 1.8;
+    vec3 glow = clamp(bloom * u_intensity * u_exposure, 0.0, 1.0);
+    vec3 result;
+    if (u_blend > 1.5) {
+        // soft light
+        vec3 lo = orig.rgb - (1.0 - 2.0 * glow) * orig.rgb * (1.0 - orig.rgb);
+        vec3 hi = orig.rgb + (2.0 * glow - 1.0) * (sqrt(orig.rgb) - orig.rgb);
+        result = mix(lo, hi, step(0.5, glow));
+    } else if (u_blend > 0.5) {
+        result = 1.0 - (1.0 - orig.rgb) * (1.0 - glow);   // screen
+    } else {
+        result = orig.rgb + bloom * u_intensity * u_exposure * 1.5;
+        // Reinhard tone mapping to prevent harsh clipping
+        result = result / (result + vec3(1.0));
+        result *= 1.8;
+    }
     fragColor = vec4(mix(orig.rgb, clamp(result, 0.0, 1.0), u_opacity), 1.0);
 }`;
 
@@ -2205,6 +2222,10 @@ function registerCoreShaderEffects() {
             shaderFX.setUniform('bloom','u_intensity',bloomIntensity/100);
             shaderFX.setUniform('bloom','u_threshold',bloomThreshold/100);
             shaderFX.setUniform('bloom','u_radius',bloomRadius/100);
+            shaderFX.setUniform('bloom','u_spread',bloomSpread/100);
+            shaderFX.setUniform('bloom','u_exposure',bloomExposure/100);
+            shaderFX.setUniform('bloom','u_blend',bloomBlendMode==='screen'?1:bloomBlendMode==='softlight'?2:0);
+            shaderFX.setUniform('bloom','u_anamorphic',bloomAnamorphic?1:0);
         }},
         { name:'blursharp', frag:FRAG_BLUR_SHARP, sync:()=>{
             shaderFX.setUniform('blursharp','u_amount',blursharpAmount);
@@ -2430,12 +2451,28 @@ function registerCoreShaderEffects() {
     return count;
 }
 
+// Some GPU versions don't have every setting yet (dither's colour and style; halftone's shape; hex pixels; CRT phosphor; glitch seed; noise style). When one of those is moved away
+// from its starting value, that effect runs on the CPU version, which has them all, so presets look as designed.
+const GPU_MISSING = {
+    dither:   () => true,   // the GPU dither ignores colour mode, so even its starting look came out in colour
+    halftone: () => halfSpread !== 0 || halfShape !== 'circle',
+    pixel:    () => pixelMode !== 'square',
+    crt:      () => crtPhosphor !== 'none',
+    glitch:   () => glitchSeed !== 0,
+    noise:    () => noiseAlgo !== 'random',
+};
+function gpuSkips(name) {
+    const test = GPU_MISSING[name];
+    if (!test) return false;
+    try { return !!test(); } catch (_) { return false; }
+}
+
 function syncShaderFromCPU() {
     shaderFX.activeEffects.clear();
     if (typeof activeEffects === 'undefined' || !masterFxEnabled) return;
     for (const name of activeEffects) {
         if (typeof hiddenEffects !== 'undefined' && hiddenEffects.has(name)) continue;
-        if (SHADER_EFFECT_REGISTRY[name]) {
+        if (SHADER_EFFECT_REGISTRY[name] && !gpuSkips(name)) {
             shaderFX.enableEffect(name);
             SHADER_EFFECT_REGISTRY[name].sync();
         }
@@ -2443,7 +2480,7 @@ function syncShaderFromCPU() {
 }
 
 function hasShaderVersion(name) {
-    return shaderFX.ready && shaderFX.enabled && !!SHADER_EFFECT_REGISTRY[name];
+    return shaderFX.ready && shaderFX.enabled && !!SHADER_EFFECT_REGISTRY[name] && !gpuSkips(name);
 }
 
 

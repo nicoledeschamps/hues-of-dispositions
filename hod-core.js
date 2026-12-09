@@ -1738,6 +1738,7 @@ let mediaRecorder = null;
 let recordedChunks = [];
 let isRecording = false;
 let lastRecordedBlob = null;
+let recordingPacer = null;   // Render Settings frame rate: decides which screen frames go into the recording
 let lastRecordedExt = 'webm';
 let recordingAudioDest = null;
 let recordingCanvas = null;
@@ -2548,7 +2549,7 @@ function draw() {
     if (frameCount % 6 === 0) updateTopBar();
 
     // Copy to recording canvas — composite: native video crop + effects/blobs overlay
-    if (isRecording && recordingCanvas && recordingCtx) {
+    if (isRecording && recordingCanvas && recordingCtx && (!recordingPacer || recordingPacer(performance.now()))) {
         let pd = pixelDensity();
         let rw = recordingCanvas.width;
         let rh = recordingCanvas.height;
@@ -2646,6 +2647,7 @@ function draw() {
             recordingVideoTrack.requestFrame();
         }
     }
+    if (_vizRecordQueue.length) _vizRecordQueue = [];   // frames the pacer skipped must not pile up
 
     // ── Sync frame to projection window
     if (_projActive) _syncProjectionFrame();
@@ -5640,6 +5642,24 @@ function changeValue(amount) {
     syncUI();
 }
 
+// ── Which slider belongs to a parameter ─────────────────
+// Music sync and Randomize need each parameter's real slider (its min and max). Matching by id alone missed
+// names like exposureEV (slider-exposure-ev), so sync fell back to 0..100 and could push exposure to +10 stops.
+// Tries the id, then the id with dashes removed, then the slider's own setter. Returns null when nothing
+// matches, so callers leave that parameter alone instead of guessing a range.
+function findParamControl(effectName, p) {
+    let uiCfg = FX_UI_CONFIG[effectName];
+    if (!uiCfg || !p || !p.v) return null;
+    let sliders = uiCfg.controls.filter(c => c.type === 'slider' && c.sid);
+    let dashed = p.v.replace(/([A-Z])/g, '-$1').toLowerCase();
+    let flat = p.v.toLowerCase();
+    let squash = (sid) => sid.replace(/^slider-/, '').replace(/-/g, '').toLowerCase();
+    return sliders.find(c => c.sid.includes(dashed))
+        || sliders.find(c => squash(c.sid).endsWith(flat))
+        || sliders.find(c => typeof c.setter === 'function' && new RegExp('\\b' + p.v + '\\s*=(?!=)').test(String(c.setter)))
+        || null;
+}
+
 // ── RECORDING ─────────────────────────────
 
 function toggleRecording() {
@@ -5656,21 +5676,24 @@ function startRecording() {
     if (!videoLoaded || !videoEl || !isFinite(videoW) || videoW <= 0 || !isFinite(videoH) || videoH <= 0) {
         let tbRec = document.getElementById('tb-record');
         if (tbRec) { tbRec.style.borderColor = '#ff4444'; setTimeout(() => { tbRec.style.borderColor = ''; }, 600); }
+        if (window.HODExport) HODExport.say('load a video first, then record');
         return;
     }
     initAudioContext();
+    const exportSet = window.HODExport ? HODExport.settings() : { size: 'source', format: 'webm', fps: 30, quality: 'high' };
     // Use original video resolution for recording (sharp output)
     let pd = pixelDensity();
     let srcW = videoEl ? (videoEl.videoWidth || videoEl.width) : 0;
     let srcH = videoEl ? (videoEl.videoHeight || videoEl.height) : 0;
     let dispW = Math.round(videoW * pd);
     let dispH = Math.round(videoH * pd);
-    // Use original video res if available, otherwise display res
-    let recW = srcW > 0 ? srcW : dispW;
-    let recH = srcH > 0 ? srcH : dispH;
+    // Size from Render Settings: the video's own size, or 720p / 1080p / 4K on its short side
+    let baseW = srcW > 0 ? srcW : dispW;
+    let baseH = srcH > 0 ? srcH : dispH;
+    let outSize = window.HODExport ? HODExport.outputSize(exportSet.size, baseW, baseH) : null;
     // Codec requires even dimensions
-    recW = Math.round(recW / 2) * 2;
-    recH = Math.round(recH / 2) * 2;
+    let recW = outSize ? outSize.w : Math.round(baseW / 2) * 2;
+    let recH = outSize ? outSize.h : Math.round(baseH / 2) * 2;
     recordingCanvas = document.createElement('canvas');
     recordingCanvas.width = recW;
     recordingCanvas.height = recH;
@@ -5693,22 +5716,27 @@ function startRecording() {
     }
 
     recordedChunks = [];
-    const mimeType = MediaRecorder.isTypeSupported('video/mp4;codecs=avc1,opus')
-        ? 'video/mp4;codecs=avc1,opus'
-        : MediaRecorder.isTypeSupported('video/mp4')
-            ? 'video/mp4'
-            : MediaRecorder.isTypeSupported('video/webm;codecs=vp9,opus')
-                ? 'video/webm;codecs=vp9,opus'
-                : MediaRecorder.isTypeSupported('video/webm;codecs=vp8,opus')
-                    ? 'video/webm;codecs=vp8,opus'
-                    : 'video/webm';
+    // Format and quality from Render Settings (the chosen format first, if this browser can make it)
+    const mimeType = window.HODExport
+        ? HODExport.pickMime(exportSet.format, (m) => MediaRecorder.isTypeSupported(m))
+        : (MediaRecorder.isTypeSupported('video/mp4') ? 'video/mp4' : 'video/webm');
+    let bitrate = window.HODExport
+        ? HODExport.bitrate(exportSet.quality, recordingCanvas.width, recordingCanvas.height)
+        : Math.max(20000000, Math.round(recordingCanvas.width * recordingCanvas.height * 16));
+    recordingPacer = window.HODExport ? HODExport.makePacer(exportSet.fps) : null;
 
-    // Scale bitrate to resolution: ~30 Mbps for 1080p, ~50 Mbps for 4K
-    // Higher multiplier reduces VP9/VP8 quality fluctuation between keyframes
-    let pixels = recordingCanvas.width * recordingCanvas.height;
-    let bitrate = Math.max(20000000, Math.round(pixels * 16));
-
-    mediaRecorder = new MediaRecorder(combinedStream, { mimeType, videoBitsPerSecond: bitrate });
+    try {
+        mediaRecorder = new MediaRecorder(combinedStream, { mimeType, videoBitsPerSecond: bitrate });
+    } catch (err) {
+        console.error('Recording could not start', err);
+        if (recordingAudioDest && audioGainNode) { try { audioGainNode.disconnect(recordingAudioDest); } catch (e) {} recordingAudioDest = null; }
+        if (recordingVideoTrack) { try { recordingVideoTrack.stop(); } catch (e) {} recordingVideoTrack = null; }
+        recordingCanvas = null; recordingCtx = null;
+        if (window.HODExport) HODExport.say('recording could not start in this browser · try the other format');
+        return;
+    }
+    const wantedFmt = exportSet.format === 'mp4' ? 'video/mp4' : 'video/webm';
+    const fmtNote = mimeType.startsWith(wantedFmt) ? '' : ` · this browser can't make ${exportSet.format.toUpperCase()}, so it saves as ${mimeType.startsWith('video/mp4') ? 'MP4' : 'WEBM'}`;
 
     mediaRecorder.ondataavailable = (e) => {
         if (e.data.size > 0) recordedChunks.push(e.data);
@@ -5721,6 +5749,17 @@ function startRecording() {
         if (ui.btnSave) ui.btnSave.style.borderColor = '#e5e5e5';
         let tbSaveEl = document.getElementById('tb-save');
         if (tbSaveEl) tbSaveEl.style.borderColor = '#e5e5e5';
+        if (window.HODExport) {
+            HODExport.syncButtons(false, !!lastRecordedBlob);
+            let mb = lastRecordedBlob ? (lastRecordedBlob.size / 1048576).toFixed(1) : '0';
+            HODExport.say(lastRecordedBlob && lastRecordedBlob.size
+                ? `ready · ${recW}×${recH}, ${lastRecordedExt.toUpperCase()}, ${mb} MB · press SAVE RECORDING`
+                : 'nothing was recorded · try again');
+        }
+    };
+    mediaRecorder.onerror = (e) => {
+        console.error('Recording error', e && e.error);
+        if (window.HODExport) HODExport.say('recording stopped because of an error · try again');
     };
 
     // No timeslice — collect all data on stop to avoid chunk boundary quality drops
@@ -5731,6 +5770,7 @@ function startRecording() {
     if (ui.tlBtnRecord) { ui.tlBtnRecord.classList.add('recording'); ui.tlBtnRecord.innerHTML = `<svg viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12"/></svg>`; }
     let tbRec = document.getElementById('tb-record');
     if (tbRec) tbRec.classList.add('recording');
+    if (window.HODExport) { HODExport.syncButtons(true, !!lastRecordedBlob); HODExport.say(`recording ${recW}×${recH} at ${exportSet.fps} fps · press STOP when you are done${fmtNote}`); }
 }
 
 function stopRecording() {
@@ -5752,6 +5792,8 @@ function stopRecording() {
     if (ui.tlBtnRecord) { ui.tlBtnRecord.classList.remove('recording'); ui.tlBtnRecord.innerHTML = `<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/></svg>`; }
     let tbRec = document.getElementById('tb-record');
     if (tbRec) tbRec.classList.remove('recording');
+    recordingPacer = null;
+    if (window.HODExport) HODExport.syncButtons(false, !!lastRecordedBlob);
 }
 
 function saveRecording() {
@@ -5766,8 +5808,12 @@ function saveRecording() {
     let d = new Date();
     let ts = `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}_${String(d.getHours()).padStart(2,'0')}${String(d.getMinutes()).padStart(2,'0')}${String(d.getSeconds()).padStart(2,'0')}`;
     a.download = `hues-of-dispositions-${ts}.${lastRecordedExt || 'webm'}`;
+    document.body.appendChild(a);
     a.click();
-    URL.revokeObjectURL(url);
+    a.remove();
+    // Revoking right away can cancel the download in some browsers; give it a moment
+    setTimeout(() => URL.revokeObjectURL(url), 10000);
+    if (window.HODExport) HODExport.say(`saved as ${a.download} · check your downloads`);
 }
 
 function saveScreenshot() {
