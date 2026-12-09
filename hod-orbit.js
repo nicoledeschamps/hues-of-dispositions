@@ -88,13 +88,18 @@
 
     // inside orbit: a way back
     if (orbit) {
-      const brand = document.querySelector('.tb-brand-copy');
-      if (brand && !$('orbit-back')) {
+      // inside the brand corner, so the top bar keeps its three columns; on phones it takes the H.O.D. mark's place
+      const corner = document.querySelector('.tb-brand');
+      if (corner && !$('orbit-back')) {
         const back = document.createElement('button');
         back.id = 'orbit-back'; back.className = 'tb-btn'; back.textContent = '← orbit'; back.title = 'Back to orbit';
-        back.style.cssText = 'width:auto;padding:0 10px;margin-left:10px;font-size:11px';
+        back.style.cssText = 'width:auto;padding:0 10px;margin-left:10px;font-size:11px;white-space:nowrap';
         back.onclick = () => window.parent.postMessage({ orbitStudio: 'close' }, location.origin);
-        brand.parentElement.insertAdjacentElement('afterend', back);
+        corner.append(back);
+        document.body.classList.add('in-orbit');
+        const css = document.createElement('style');
+        css.textContent = '@media (max-width:600px){body.in-orbit #top-bar .tb-brand::after,body.in-orbit #top-bar .tb-brand-mark{display:none}body.in-orbit #orbit-back{margin-left:0}}';
+        document.head.append(css);
       }
     }
   }
