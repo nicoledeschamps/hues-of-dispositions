@@ -511,7 +511,9 @@ function renderTimelineRuler() {
 
 let _tlAnalysisToken = 0; // guards against stale async decodes overwriting a newer file's analysis
 
-function analyzeAudioForTimeline(file) {
+// opts.fromVideo: the video's own sound, read only to draw the waveform and beats.
+// It leaves audioDuration (file-audio playback sync) and the audio name alone.
+function analyzeAudioForTimeline(file, opts = {}) {
     _overviewCanvasDrawn = false;
     const analysisToken = ++_tlAnalysisToken;
     // Clear stale beat markers from previous audio
@@ -605,13 +607,14 @@ function analyzeAudioForTimeline(file) {
                 }
             }
 
-            audioDuration = buffer.duration;
+            if (!opts.fromVideo) audioDuration = buffer.duration;
             refreshTimeline();
         }, function(err) {
             if (analysisToken !== _tlAnalysisToken) return; // stale decode error — ignore
+            if (opts.fromVideo) { tlWaveform = []; tlBeats = []; refreshTimeline(); return; } // a video with no sound
             console.error('Audio decode failed:', err);
             ui.audioName.innerText = 'decode error — try another file';
-        });
+        })?.catch?.(() => { /* already handled by the error callback above */ });
     };
     reader.readAsArrayBuffer(file);
 }

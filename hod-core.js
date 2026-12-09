@@ -5474,6 +5474,10 @@ function handleFile(event) {
         if (videoEl) { videoEl.stop(); videoEl.remove(); }
         ui.fileName.innerText = file.name;
         ui.fileName.title = file.name;
+        // No song loaded: draw this video's own sound on the timeline (waveform + beats). Display only.
+        if (!window._audioFileName && file.size < 300 * 1024 * 1024 && typeof analyzeAudioForTimeline === 'function') {
+            analyzeAudioForTimeline(file, { fromVideo: true });
+        }
         if (currentVideoUrl) URL.revokeObjectURL(currentVideoUrl);
         currentVideoUrl = URL.createObjectURL(file);
         _dbg('blobURL created: ' + currentVideoUrl.slice(0, 60));
@@ -5552,12 +5556,15 @@ function handleFile(event) {
                 videoDuration = videoEl.elt.duration;
                 showTimeline();
                 renderTimelineSegments();
+                if (typeof refreshTimeline === 'function') refreshTimeline();
             });
             // Fallback if metadata already loaded
             if (videoEl.elt.duration) {
                 videoDuration = videoEl.elt.duration;
                 showTimeline();
             }
+            // The video's sound may have been read before its length was known: redraw at the real length.
+            if (typeof refreshTimeline === 'function') refreshTimeline();
         });
         _dbg('createVideo called, waiting for callback...');
         // iOS Safari: set playsinline + muted, then force play().
