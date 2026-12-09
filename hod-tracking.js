@@ -5,7 +5,7 @@
 
 // ── PERFORMANCE (Tier 4) ─────────────────
 let _cachedCandidates = null; // reuse candidates when video is paused
-const FACE_MIN_DETECT_MS = 75; // face landmarks: ≤ ~13 detections/s
+const FACE_MIN_DETECT_MS = 140; // face landmarks: ≤ ~7 detections/s (was ~2-3/s; 75 ms cost ~7 fps)
 let _faceLastDetectMs = -Infinity;
 
 // Pause freeze: while the video is paused, blobs stay exactly as last derived —
@@ -151,11 +151,24 @@ function selectStableCandidates(cands, numPoints, opts) {
     const used = new Uint8Array(n);
     const minSep = grid ? grid * 0.9 : 0;
     const minSep2 = minSep * minSep;
+    // Spacing check through a grid of buckets (cell = minSep), so it only looks at nearby picks:
+    // checking every pick against every candidate made quantity 100 cost ~5x more per tick.
+    const buckets = new Map();
+    let bucketed = 0;
+    const bkey = (cx, cy) => cx * 73856093 ^ cy * 19349663;
     const tooClose = (x, y) => {
         if (!minSep) return false;
-        for (let k = 0; k < picks.length; k++) {
-            const dx = picks[k].x - x, dy = picks[k].y - y;
-            if (dx * dx + dy * dy < minSep2) return true;
+        for (; bucketed < picks.length; bucketed++) {
+            const pk = picks[bucketed], key = bkey(Math.floor(pk.x / minSep), Math.floor(pk.y / minSep));
+            const list = buckets.get(key); if (list) list.push(pk); else buckets.set(key, [pk]);
+        }
+        const cx = Math.floor(x / minSep), cy = Math.floor(y / minSep);
+        for (let gx = cx - 1; gx <= cx + 1; gx++) for (let gy = cy - 1; gy <= cy + 1; gy++) {
+            const list = buckets.get(bkey(gx, gy)); if (!list) continue;
+            for (let k = 0; k < list.length; k++) {
+                const dx = list[k].x - x, dy = list[k].y - y;
+                if (dx * dx + dy * dy < minSep2) return true;
+            }
         }
         return false;
     };
@@ -368,6 +381,7 @@ function _blobTrack(b) {
     return b;
 }
 
+let _blobCapBase = 10;
 function matchAndUpdateBlobs(candidates, numPoints, blobVarLevel) {
     let picked = candidates.slice(0, numPoints);
 
@@ -556,7 +570,9 @@ function matchAndUpdateBlobs(candidates, numPoints, blobVarLevel) {
     _persistentBlobs = _persistentBlobs.filter(b => b.state !== 'expired');
     // Floor of 10 so a tick with no detections (e.g. MOTION between frames) lets
     // blobs fade out / be picked up again instead of wiping them all at once.
-    let hardCap = Math.max(numPoints, 10) * 3;
+    // Cap from the last tick that found something, so one empty tick can't cut the pool.
+    if (numPoints > 0) _blobCapBase = numPoints;
+    let hardCap = Math.max(numPoints, _blobCapBase, 10) * 3;
     if (_persistentBlobs.length > hardCap) {
         // Hard cap: keep most established blobs (highest age = most stable tracking)
         _persistentBlobs.sort((a, b) => b.age - a.age);
@@ -647,7 +663,28 @@ function trackPoints() {
     }
     _pauseFreezeSig = null;
     _pauseFreezePoints = null;
+    // MOTION / FLICKER compare this frame with the last one. When the video hasn't shown a new
+    // frame since the last tick, that comparison finds nothing and every box would blink out and
+    // back (a 4-6 Hz pulse). Keep the boxes as they are until a new frame arrives.
+    if (currentMode === 3 || currentMode === 12) {
+        const id = _videoFrameId();
+        if (id !== null && id === _lastMotionFrameId) return;
+        _lastMotionFrameId = id;
+    }
     _derivePoints();
+}
+
+let _lastMotionFrameId = null;
+// Something that changes whenever the video shows a new frame (decoded-frame count where the
+// browser has it, otherwise the playback time). null = can't tell, so always track.
+function _videoFrameId() {
+    const v = typeof videoEl !== 'undefined' && videoEl && videoEl.elt;
+    if (!v) return null;
+    try {
+        const q = v.getVideoPlaybackQuality && v.getVideoPlaybackQuality();
+        if (q && q.totalVideoFrames > 0) return 'f' + q.totalVideoFrames;
+    } catch (e) {}
+    return Number.isFinite(v.currentTime) ? 't' + v.currentTime : null;
 }
 
 function _derivePoints() {

@@ -100,3 +100,11 @@ test('opening Patch only previews; normal order comes back after deactivate', ()
     calls.length=0; P.deactivate(); assert.equal(P.isActive(),false); P.render(); assert.deepEqual(calls,[]);
     const r=P.revision(); P.deactivate(); assert.equal(P.revision(),r);
 });
+test('snapshots remember whether Patch order was on, so undo/redo restore the mode', () => {
+    const {P}=engine();
+    P.preview(); const off=P.snapshot(); assert.equal(off.active,false);
+    P.setGraph(chain()); const on=P.snapshot(); assert.equal(on.active,true);
+    P.restore(off); assert.equal(P.isActive(),false);
+    P.restore(on); assert.equal(P.isActive(),true);
+    const legacy=JSON.parse(JSON.stringify(on)); delete legacy.active; P.deactivate(); P.restore(legacy); assert.equal(P.isActive(),true);
+});

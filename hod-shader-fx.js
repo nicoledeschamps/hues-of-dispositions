@@ -37,6 +37,16 @@ vec2 vrClamp(vec2 uv, vec2 res) {
     vec4 r = vrRect(); vec2 h = 0.5 / res;
     return clamp(uv, max(r.xy, vec2(0.0)) + h, min(r.xy + r.zw, vec2(1.0)) - h);
 }
+// Like vrClamp, but stops at the last texel the video fully covers. When the video's edge falls part-way into
+// a pixel, that pixel is drawn black, and vrClamp's bilinear sample blends it in (dark streaks wherever a lens
+// effect samples past the edge). Same limits as the CPU curve (applyCurve in hod-fx.js).
+vec2 vrClampInner(vec2 uv, vec2 res) {
+    vec4 r = vrRect();
+    vec2 lo = (ceil(r.xy * res - 0.001) + 0.5) / res;
+    vec2 hi = (floor((r.xy + r.zw) * res + 0.001) - 0.5) / res;
+    vec2 h = 0.5 / res;
+    return clamp(uv, max(lo, h), max(min(hi, 1.0 - h), max(lo, h)));
+}
 `;
 
 
@@ -157,18 +167,22 @@ void main() {
     fragColor = vec4(mix(orig, clamp(result, 0.0, 1.0), u_opacity), 1.0);
 }`;
 
-// ── 3. CRT (phosphor dots, edge darkening, warm temp) ───────
+// ── 3. CRT (chroma split, static, scanlines, corner darkening) ───────
+// Matches the CPU version (applyCRT in hod-fx.js) at the same settings: scanlines are one dark row in every
+// scanWeight+1 CSS pixels, static is sparse specks on every other pixel, and nothing happens outside the
+// video. Phosphor masks (and the glow that goes with them) only exist on the CPU, so a phosphor setting
+// sends CRT there (GPU_MISSING below); with phosphor 'none' the CPU ignores glow, and so does this.
 const FRAG_CRT = `#version 300 es
 precision highp float;
 in vec2 v_texCoord;
 uniform sampler2D u_texture;
 uniform vec2 u_resolution;
 uniform float u_time;
-uniform float u_chroma;
+uniform float u_chroma;     // CSS pixels
 uniform float u_static;
 uniform float u_scanWeight;
-uniform float u_glow;
 uniform float u_curvature;
+uniform float u_density;    // device pixels per CSS pixel
 uniform float u_opacity;
 out vec4 fragColor;
 ${VIDEO_RECT_GLSL}
@@ -176,52 +190,43 @@ float hash(vec2 p) { return fract(sin(dot(p, vec2(12.9898,78.233)))*43758.5453);
 void main() {
     vec4 orig = texture(u_texture, v_texCoord);
     vec2 lv = vrToLocal(v_texCoord); // position inside the video, 0..1
+    if (lv.x < 0.0 || lv.x > 1.0 || lv.y < 0.0 || lv.y > 1.0) { fragColor = vec4(orig.rgb, 1.0); return; }
     vec2 uv = v_texCoord;
     vec2 texel = 1.0 / u_resolution;
-    float chrOff = u_chroma * texel.x;
+    float dens = max(u_density, 0.5);
+    // Device pixel inside the video, counted from its top-left corner like the CPU loop
+    vec4 vr = vrRect();
+    vec2 pix = floor(vec2(gl_FragCoord.x, u_resolution.y - gl_FragCoord.y));
+    vec2 vStart = floor(vec2(vr.x, 1.0 - vr.y - vr.w) * u_resolution);
+    vec2 dp = pix - vStart;
+    float chrOff = floor(u_chroma * dens + 0.5) * texel.x;
     vec3 col = vec3(
         texture(u_texture, vrClamp(vec2(uv.x+chrOff, uv.y), u_resolution)).r,
         texture(u_texture, uv).g,
         texture(u_texture, vrClamp(vec2(uv.x-chrOff, uv.y), u_resolution)).b);
+    if (u_static > 0.0 && mod(dp.x, 2.0) < 0.5 && mod(dp.y, 2.0) < 0.5) {
+        float t = floor(u_time * 30.0);
+        vec2 sp = dp * 0.5 + vec2(t * 7.13, t * 3.71);
+        if (hash(sp) < u_static * 0.3)
+            col += vec3(floor(hash(sp + 19.19) * 60.0 * u_static + 0.5) / 255.0);
+    }
+    float m = 1.0;
     if (u_scanWeight > 0.0) {
-        float sl = sin(uv.y * u_resolution.y * 3.14159) * 0.5 + 0.5;
-        col *= 1.0 - (1.0-sl) * u_scanWeight * 0.3;
+        float lineH = max(2.0, u_scanWeight + 1.0), lineOn = max(1.0, u_scanWeight * 0.5);
+        if (mod(dp.y / dens, lineH) < lineOn) m = 1.0 - min(1.0, 0.15 * u_scanWeight);
     }
-    if (u_static > 0.0) {
-        float n = hash(uv*u_resolution + u_time*1000.0);
-        if (n > 1.0-u_static*0.3) col += vec3(n*0.25*u_static);
-    }
-    // Phosphor dot pattern (RGB triads)
-    if (u_glow > 0.1) {
-        vec2 dotPos = uv * u_resolution;
-        float subpixel = mod(floor(dotPos.x), 3.0);
-        vec3 phosphorMask = vec3(0.0);
-        if (subpixel < 0.5) phosphorMask = vec3(1.0, 0.2, 0.2);
-        else if (subpixel < 1.5) phosphorMask = vec3(0.2, 1.0, 0.2);
-        else phosphorMask = vec3(0.2, 0.2, 1.0);
-        col = col * mix(vec3(1.0), phosphorMask, u_glow * 0.5);
-        // Phosphor glow bleed between dots
-        vec3 glow = vec3(0.0);
-        for (int i = -1; i <= 1; i++) {
-            vec2 neighborUV = uv + vec2(float(i) * texel.x * 1.5, 0.0);
-            glow += texture(u_texture, neighborUV).rgb;
-        }
-        glow /= 3.0;
-        col += glow * 0.08 * u_glow;
-    }
-    // Warm CRT color temperature
-    col *= vec3(1.02, 1.0, 0.96);
     // Curvature darkens the corners (same ring as the CPU version) instead of cutting them to black
     if (u_curvature > 0.05) {
-        vec2 vpx = vrRect().zw * u_resolution;
+        vec2 vpx = vr.zw * u_resolution;
         float dist = length((lv - 0.5) * vpx);
         float inner = min(vpx.x, vpx.y) * 0.3;
         float outer = max(vpx.x, vpx.y) * (0.55 + u_curvature * 0.2);
         float t = clamp((dist - inner) / max(outer - inner, 1.0), 0.0, 1.0);
         float dark = t < 0.7 ? (t / 0.7) * u_curvature * 0.3
                              : mix(u_curvature * 0.3, u_curvature * 0.8, (t - 0.7) / 0.3);
-        col *= 1.0 - dark;
+        m *= 1.0 - dark;
     }
+    col = clamp(col, 0.0, 1.0) * m;
     fragColor = vec4(mix(orig.rgb, clamp(col,0.0,1.0), u_opacity), 1.0);
 }`;
 
@@ -1191,14 +1196,14 @@ void main() {
         vec2 uvR = vrToCanvas(distort(lv, k * (1.0 + fk)));
         vec2 uvG = vrToCanvas(distort(lv, k));
         vec2 uvB = vrToCanvas(distort(lv, k * (1.0 - fk)));
-        float r = texture(u_texture, vrClamp(uvR, u_resolution)).r;
-        float g = texture(u_texture, vrClamp(uvG, u_resolution)).g;
-        float b = texture(u_texture, vrClamp(uvB, u_resolution)).b;
+        float r = texture(u_texture, vrClampInner(uvR, u_resolution)).r;
+        float g = texture(u_texture, vrClampInner(uvG, u_resolution)).g;
+        float b = texture(u_texture, vrClampInner(uvB, u_resolution)).b;
         vec3 result = vec3(r, g, b);
         fragColor = vec4(mix(orig.rgb, result, u_opacity), 1.0);
     } else {
         vec2 uv = vrToCanvas(distort(lv, k));
-        vec4 result = texture(u_texture, vrClamp(uv, u_resolution));
+        vec4 result = texture(u_texture, vrClampInner(uv, u_resolution));
         fragColor = vec4(mix(orig.rgb, result.rgb, u_opacity), 1.0);
     }
 }`;
@@ -2277,8 +2282,8 @@ function registerCoreShaderEffects() {
             shaderFX.setUniform('crt','u_chroma',crtChroma);
             shaderFX.setUniform('crt','u_static',crtStatic/100);
             shaderFX.setUniform('crt','u_scanWeight',crtScanWeight);
-            shaderFX.setUniform('crt','u_glow',crtGlow/100);
             shaderFX.setUniform('crt','u_curvature',crtCurvature/100);
+            shaderFX.setUniform('crt','u_density',typeof pixelDensity === 'function' ? pixelDensity() : 1);
         }},
         { name:'vignette', frag:FRAG_VIGNETTE, sync:()=>{
             shaderFX.setUniform('vignette','u_intensity',vigIntensity/100);

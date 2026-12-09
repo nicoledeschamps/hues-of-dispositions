@@ -1738,6 +1738,7 @@ let mediaRecorder = null;
 let recordedChunks = [];
 let isRecording = false;
 let lastRecordedBlob = null;
+let lastRecordedSavedAs = '';   // name of the file a take was written to while recording, if any
 let recordingPacer = null;   // Render Settings frame rate: decides which screen frames go into the recording
 let lastRecordedExt = 'webm';
 let recordingAudioDest = null;
@@ -5788,17 +5789,19 @@ function beginRecording(exportSet, mimeType, file, extraNote) {
         sink.finish(mimeType).then(async (res) => {
             let blob = res.blob;
             // a file take: hand on the saved file (read from disk, not memory) so Save and Add to orbit still work
-            if (file && !res.error) { try { blob = await file.handle.getFile(); } catch (e) { blob = null; } }
+            if (file && res.kept) { try { blob = await file.handle.getFile(); } catch (e) { blob = null; } }
             lastRecordedBlob = blob && blob.size ? blob : null;
             lastRecordedExt = ext;
+            lastRecordedSavedAs = file && res.kept ? file.name : '';   // already on disk: Save mustn't download a second copy
             if (ui.btnSave) ui.btnSave.style.borderColor = '#e5e5e5';
             let tbSaveEl = document.getElementById('tb-save');
             if (tbSaveEl) tbSaveEl.style.borderColor = '#e5e5e5';
             if (!window.HODExport) return;
             const note = recordingStopNote ? recordingStopNote + ' · ' : '';
             recordingStopNote = '';
-            HODExport.syncButtons(isRecording, !!lastRecordedBlob);
-            if (file && res.error) HODExport.say(`${note}${file.name} may be incomplete (${HODExport.mb(res.bytes)} written)`);
+            HODExport.syncButtons(isRecording, !!lastRecordedBlob && !lastRecordedSavedAs);
+            if (file && res.error && res.kept) HODExport.say(`${note}saving stopped part way · ${file.name} keeps the first ${HODExport.mb(res.bytes)}`);
+            else if (file && res.error) HODExport.say(`${note}couldn't save to ${file.name} · nothing was saved, try again`);
             else if (file) HODExport.say(`${note}saved to ${file.name} · ${recW}×${recH}, ${ext.toUpperCase()}, ${HODExport.mb(res.bytes)}`);
             else HODExport.say(lastRecordedBlob
                 ? `${note}ready · ${recW}×${recH}, ${ext.toUpperCase()}, ${HODExport.mb(res.bytes)} · press SAVE RECORDING`
@@ -5824,7 +5827,7 @@ function beginRecording(exportSet, mimeType, file, extraNote) {
     let tbRec = document.getElementById('tb-record');
     if (tbRec) tbRec.classList.add('recording');
     if (window.HODExport) {
-        HODExport.syncButtons(true, !!lastRecordedBlob);
+        HODExport.syncButtons(true, !!lastRecordedBlob && !lastRecordedSavedAs);
         const where = file
             ? ` · saving to ${file.name} as it records`
             : ` · kept in memory, stops by itself at ${HODExport.mb(HODExport.MEMORY_LIMIT)} (${HODExport.aboutTime(HODExport.memorySeconds(bitrate))} at this size)`
@@ -5862,10 +5865,11 @@ function stopRecording() {
     let tbRec = document.getElementById('tb-record');
     if (tbRec) tbRec.classList.remove('recording');
     recordingPacer = null;
-    if (window.HODExport) HODExport.syncButtons(false, !!lastRecordedBlob);
+    if (window.HODExport) HODExport.syncButtons(false, !!lastRecordedBlob && !lastRecordedSavedAs);
 }
 
 function saveRecording() {
+    if (lastRecordedSavedAs && window.HODExport) { HODExport.say(`already saved as ${lastRecordedSavedAs} while recording`); return; }
     if (!lastRecordedBlob) {
         let tbSave = document.getElementById('tb-save');
         if (tbSave) { tbSave.style.borderColor = '#ff4444'; setTimeout(() => { tbSave.style.borderColor = ''; }, 600); }

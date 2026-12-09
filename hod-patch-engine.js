@@ -74,14 +74,14 @@ const HODPatch = (() => {
         } finally { shaderFX.effectChain = previousChain; shaderFX.activeEffects = previousActive; }
     }
     function snapshot() {
-        sync();
+        sync(true);
         const params = {}, audio = {};
         for (const n of graph.nodes.filter(n => n.kind === 'effect')) {
             const cfg = fxAudioSync[n.id];
             params[n.id] = (FX_PARAM_MAP[n.id] || []).map((p, i) => cfg?.enabled && cfg.paramIndex === i && cfg._baseValue != null ? cfg._baseValue : p.g());
             if (cfg?.enabled) audio[n.id] = { band: cfg.band, paramIndex: cfg.paramIndex, sensitivity: cfg.sensitivity, threshold: cfg.threshold, release: cfg.release };
         }
-        return { ...M.clone(graph), params, audio };
+        return { ...M.clone(graph), params, audio, active: enabled };   // active: whether Patch's order was in charge
     }
     function parameterControl(id, variable) {
         return (FX_UI_CONFIG[id]?.controls || []).find(c => {
@@ -133,7 +133,8 @@ const HODPatch = (() => {
             if (value.audio?.[n.id]) Object.assign(_ensureFxAudioSync(n.id), value.audio[n.id], { enabled: true, _baseValue: null });
             syncControls(n.id); syncFxAudioSyncUI(n.id);
         }
-        graph = next; enabled = true; revision++; refresh(); _saveFxAudioSync(); save();
+        // undo/redo return to the mode they recorded; files and older snapshots (no flag) switch Patch on
+        graph = next; enabled = value.active !== false; revision++; refresh(); _saveFxAudioSync(); save();
     }
     function save() { try { localStorage.setItem('hod-patch-v1', JSON.stringify(snapshot())); } catch (_) { /* Export remains available when browser storage is full. */ } }
     return { activate, deactivate, preview, isActive: () => enabled, render, sync, graph: () => graph, revision: () => revision, controlValue, catalog, label, add, remove, bypass, audio, disconnectAudio, setGraph, snapshot, restore, save };

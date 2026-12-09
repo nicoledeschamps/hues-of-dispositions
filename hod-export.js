@@ -78,7 +78,7 @@
     const writable = o.writable || null;
     const limit = o.limit || MEMORY_LIMIT;
     const chunks = [];
-    let bytes = 0, failed = null, limited = false, done = false;
+    let bytes = 0, written = 0, failed = null, limited = false, done = false;
     let queue = Promise.resolve();
     const fail = (e) => { if (!failed) { failed = e || new Error('write failed'); if (o.onError) o.onError(failed); } };
     return {
@@ -89,7 +89,7 @@
         if (!data || !data.size || done || failed) return;
         bytes += data.size;
         if (writable) {
-          queue = queue.then(() => (failed ? null : writable.write(data))).catch(fail);
+          queue = queue.then(() => (failed ? null : Promise.resolve(writable.write(data)).then(() => { written += data.size; }))).catch(fail);
         } else {
           chunks.push(data);
           if (!limited && bytes >= limit) { limited = true; if (o.onLimit) o.onLimit(bytes); }
@@ -103,9 +103,14 @@
           return { blob, bytes, error: null };
         }
         await queue;
-        if (failed) { try { await writable.abort(); } catch (_) { /* already gone */ } return { blob: null, bytes, error: failed }; }
-        try { await writable.close(); } catch (e) { return { blob: null, bytes, error: e }; }
-        return { blob: null, bytes, error: null };
+        if (failed) {
+          // Keep what reached the disk: closing saves it (abort would throw the whole file away).
+          if (written > 0) { try { await writable.close(); return { blob: null, bytes: written, error: failed, kept: true }; } catch (_) { /* fall through */ } }
+          try { await writable.abort(); } catch (_) { /* already gone */ }
+          return { blob: null, bytes: 0, error: failed, kept: false };
+        }
+        try { await writable.close(); } catch (e) { try { await writable.abort(); } catch (_) {} return { blob: null, bytes: 0, error: e, kept: false }; }
+        return { blob: null, bytes, error: null, kept: true };
       },
     };
   }

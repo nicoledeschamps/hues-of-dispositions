@@ -1495,10 +1495,18 @@ function applyCurve() {
     let ex = Math.floor((videoX + videoW) * d);
     let sy = Math.floor(videoY * d);
     let ey = Math.floor((videoY + videoH) * d);
-    let cx = (sx + ex) / 2;
-    let cy = (sy + ey) / 2;
-    let hw = (ex - sx) / 2;
-    let hh = (ey - sy) / 2;
+    // Exact video rect in device pixels (it can start part-way into a pixel), like the GPU's u_videoRect
+    let cx = (videoX + videoW / 2) * d;
+    let cy = (videoY + videoH / 2) * d;
+    let hw = videoW * d / 2;
+    let hh = videoH * d / 2;
+    // Sample limits: the first and last pixels the video fully covers. A pixel the video's edge only partly
+    // covers is drawn black, and clamping to it smeared dark streaks past the edge. Same limits as the GPU
+    // (vrClampInner in hod-shader-fx.js).
+    let minX = Math.max(sx, Math.ceil(videoX * d - 0.001));
+    let maxX = Math.max(minX, Math.min(ex - 1, Math.floor((videoX + videoW) * d + 0.001) - 1));
+    let minY = Math.max(sy, Math.ceil(videoY * d - 0.001));
+    let maxY = Math.max(minY, Math.min(ey - 1, Math.floor((videoY + videoH) * d + 0.001) - 1));
     let original = getScratchBuffer(pixels.length);
     for (let y = sy; y < ey; y++) {
         let start = (sx + y * totalW) * 4;
@@ -1508,10 +1516,14 @@ function applyCurve() {
     let mode = curveDirection;
     let fringe = curveFringe / 100;
 
-    // Distort function: returns [srcNx, srcNy] from normalized coords
+    // Distort function: returns [srcNx, srcNy] from normalized coords (-1..1 across the video).
+    // Same maths as the GPU version (hod-shader-fx.js FRAG_CURVE), which works on -0.5..0.5 with twice the
+    // strength: halve the coords, bend, double back. This used to run at twice the GPU's strength, so pinch
+    // and mustache folded past the centre and showed a mirrored ghost in the corners.
     function distortPt(nx, ny, kMul) {
-        let km = k * kMul;
-        let r2 = nx * nx + ny * ny;
+        let km = k * 2 * kMul;
+        let hx = nx * 0.5, hy = ny * 0.5;
+        let r2 = hx * hx + hy * hy;
         if (mode === 'barrel') {
             let f = 1 + km * r2;
             return [nx * f, ny * f];
@@ -1522,8 +1534,8 @@ function applyCurve() {
             let f = 1 + km * r2 + km * 0.5 * r2 * r2;
             return [nx * f, ny * f];
         } else if (mode === 'squeeze') {
-            let fx = 1 + km * nx * nx;
-            let fy = 1 - km * 0.5 * ny * ny;
+            let fx = 1 + km * hx * hx;
+            let fy = 1 - km * 0.5 * hy * hy;
             return [nx * fx, ny * fy];
         } else { // mustache
             let f = 1 + km * (r2 - 2.5 * r2 * r2);
@@ -1531,13 +1543,14 @@ function applyCurve() {
         }
     }
 
-    // Bilinear sample from original buffer
+    // Bilinear sample from original buffer. Points past the video's edge take the edge colour (the GPU
+    // version clamps the same way), so nothing outside the video is ever read.
     function bilinear(orig, srcX, srcY) {
+        srcX = Math.max(minX, Math.min(maxX, srcX));
+        srcY = Math.max(minY, Math.min(maxY, srcY));
         let x0 = Math.floor(srcX), y0 = Math.floor(srcY);
         let fx = srcX - x0, fy = srcY - y0;
-        x0 = Math.max(sx, Math.min(ex - 1, x0));
         let x1 = Math.min(ex - 1, x0 + 1);
-        y0 = Math.max(sy, Math.min(ey - 1, y0));
         let y1 = Math.min(ey - 1, y0 + 1);
         let i00 = (x0 + y0 * totalW) * 4;
         let i10 = (x1 + y0 * totalW) * 4;
@@ -1556,8 +1569,9 @@ function applyCurve() {
     let fk = fringe * 0.15;
     for (let y = sy; y < ey; y++) {
         for (let x = sx; x < ex; x++) {
-            let nx = (x - cx) / hw;
-            let ny = (y - cy) / hh;
+            // Pixel centres, like the GPU's texture coords
+            let nx = (x + 0.5 - cx) / hw;
+            let ny = (y + 0.5 - cy) / hh;
             let dstIdx = (x + y * totalW) * 4;
 
             if (hasFringe) {
@@ -1565,15 +1579,15 @@ function applyCurve() {
                 let [rnx, rny] = distortPt(nx, ny, 1 + fk);
                 let [gnx, gny] = distortPt(nx, ny, 1);
                 let [bnx, bny] = distortPt(nx, ny, 1 - fk);
-                let rSamp = bilinear(original, rnx * hw + cx, rny * hh + cy);
-                let gSamp = bilinear(original, gnx * hw + cx, gny * hh + cy);
-                let bSamp = bilinear(original, bnx * hw + cx, bny * hh + cy);
+                let rSamp = bilinear(original, rnx * hw + cx - 0.5, rny * hh + cy - 0.5);
+                let gSamp = bilinear(original, gnx * hw + cx - 0.5, gny * hh + cy - 0.5);
+                let bSamp = bilinear(original, bnx * hw + cx - 0.5, bny * hh + cy - 0.5);
                 pixels[dstIdx]   = Math.round(rSamp[0]);
                 pixels[dstIdx+1] = Math.round(gSamp[1]);
                 pixels[dstIdx+2] = Math.round(bSamp[2]);
             } else {
                 let [snx, sny] = distortPt(nx, ny, 1);
-                let samp = bilinear(original, snx * hw + cx, sny * hh + cy);
+                let samp = bilinear(original, snx * hw + cx - 0.5, sny * hh + cy - 0.5);
                 pixels[dstIdx]   = Math.round(samp[0]);
                 pixels[dstIdx+1] = Math.round(samp[1]);
                 pixels[dstIdx+2] = Math.round(samp[2]);

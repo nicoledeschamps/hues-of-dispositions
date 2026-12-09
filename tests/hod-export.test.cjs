@@ -61,16 +61,28 @@ test('file take: every chunk is written in order, nothing kept, file closed on f
   assert.strictEqual(res.error, null);
 });
 
-test('file take: a failed write is reported once, the file is aborted, later chunks are dropped', async () => {
+test('file take: a failed write is reported once, what reached the disk is kept, later chunks are dropped', async () => {
   const w = fakeWritable({ failAt: 1 }); let errors = 0;
   const sink = X.makeTakeSink({ writable: w, onError: () => { errors++; } });
   sink.add(chunk(5)); sink.add(chunk(5)); sink.add(chunk(5));
   const res = await sink.finish('video/webm');
   sink.add(chunk(5));
   assert.strictEqual(errors, 1);
-  assert.strictEqual(w.aborted, true);
-  assert.strictEqual(w.closed, false);
+  assert.strictEqual(w.closed, true);      // closing keeps the first chunk; abort would discard it
+  assert.strictEqual(w.aborted, false);
+  assert.strictEqual(res.kept, true);
+  assert.strictEqual(res.bytes, 5);        // counts only what was actually written
   assert.ok(res.error && /disk full/.test(res.error.message));
+});
+
+test('file take: a failure before anything was written saves nothing and says so', async () => {
+  const w = fakeWritable({ failAt: 0 });
+  const sink = X.makeTakeSink({ writable: w });
+  sink.add(chunk(5)); sink.add(chunk(5));
+  const res = await sink.finish('video/webm');
+  assert.strictEqual(w.aborted, true);
+  assert.strictEqual(res.kept, false);
+  assert.strictEqual(res.bytes, 0);
 });
 
 test('memory take: one blob at the end, and the limit fires once', async () => {
