@@ -3221,7 +3221,7 @@
             transition: all 0.15s;
             box-shadow: 0 0 10px rgba(211, 154, 168, 0.3);
         }
-        #tl-btn-sync:hover { background: #7C6DF7; box-shadow: 0 0 14px rgba(211, 154, 168, 0.5); }
+        #tl-btn-sync:hover { background: #8e4b5d; box-shadow: 0 0 14px rgba(211, 154, 168, 0.5); }
         #tl-btn-sync.active { background: #E17055; box-shadow: 0 0 8px rgba(225, 112, 85, 0.3); }
         /* Sync config row */
         .tl-sync-row {
@@ -3262,7 +3262,7 @@
             letter-spacing: 0.5px;
             margin-left: auto;
         }
-        .tl-sync-btn:hover { background: #7C6DF7; }
+        .tl-sync-btn:hover { background: #8e4b5d; }
         /* Blob edit indicator on right panel */
         #blob-edit-banner {
             display: none;
@@ -4190,6 +4190,13 @@
             gap: 10px;
         }
         #tl-empty-hint.hidden { display: none; }
+        /* With sound on the timeline: the shortcuts move to the bottom-right corner, off the waveform */
+        #tl-empty-hint.has-sound { inset: auto 8px 8px auto; flex-direction: row; gap: 0; pointer-events: none; }
+        #tl-empty-hint.has-sound .tl-hint-main,
+        #tl-empty-hint.has-sound .tl-hint-sub { display: none; }
+        #tl-empty-hint.has-sound .tl-hint-actions { pointer-events: auto; gap: 6px; }
+        #tl-empty-hint.has-sound .tl-hint-btn { background: rgba(7, 8, 11, 0.88); border-color: rgba(211, 154, 168, 0.35); padding: 4px 10px; font-size: 9px; }
+        #tl-empty-hint.has-sound .tl-hint-btn:hover { background: #7c4050; color: #fff; }
         .tl-hint-main {
             font-size: var(--font-sm);
             font-weight: 600;
@@ -7431,7 +7438,7 @@
 <script src="hod-shader-fx.js?v=20260419"></script>
 <script src="hod-overlay.js?v=20260419"></script>
 <script src="hod-audio.js?v=20260427b"></script>
-<script src="hod-timeline.js?v=20261208-tl2"></script>
+<script src="hod-timeline.js?v=20261208-tl4"></script>
 <script src="hod-mask.js?v=20260419"></script>
 <script src="hod-email-blobs.js?v=20260910d"></script>
 <script src="hod-tracking.js?v=20260910d"></script>

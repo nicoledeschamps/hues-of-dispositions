@@ -622,7 +622,12 @@ function analyzeAudioForTimeline(file, opts = {}) {
 function renderTimelineWaveform() {
     let canvas = ui.tlWaveformCanvas;
     let container = ui.tlTrackInner || ui.tlTrack;
-    if (!canvas || !tlWaveform || tlWaveform.length === 0) return;
+    document.getElementById('tl-empty-hint')?.classList.toggle('has-sound', !!(tlWaveform && tlWaveform.length));
+    if (!canvas || !tlWaveform || tlWaveform.length === 0) {
+        if (canvas) canvas.getContext('2d').clearRect(0, 0, canvas.width, canvas.height);   // a silent video clears the last one
+        if (_cachedBeatMarkers.length) { _cachedBeatMarkers.forEach(el => el.remove()); _cachedBeatMarkers = []; _cachedBeatKey = ''; }
+        return;
+    }
     let rect = container.getBoundingClientRect();
     canvas.width = rect.width * (window.devicePixelRatio || 1);
     canvas.height = rect.height * (window.devicePixelRatio || 1);
