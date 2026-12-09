@@ -2219,7 +2219,7 @@ function _drawHandFire(ctx, landmarks) {
 var _songTimeDomain = null;
 
 // Chrome ball — two sources, tried in priority order:
-// 1. chrome-env.png (equirectangular HDRI panorama) → baked to a chrome
+// 1. chrome-env.jpg (equirectangular HDRI panorama) → baked to a chrome
 //    ball via sphere-reflection sampling. True environment reflection.
 // 2. chrome-ball.png (pre-rendered chrome sphere, transparent bg) → used
 //    directly as the orb surface.
@@ -2299,7 +2299,7 @@ function _loadChromeImg() {
         _tryChromeBallPng();
     };
     hdri.onerror = _tryChromeBallPng;
-    hdri.src = 'chrome-env.png';
+    hdri.src = 'chrome-env.jpg';
 }
 
 function _tryChromeBallPng() {
