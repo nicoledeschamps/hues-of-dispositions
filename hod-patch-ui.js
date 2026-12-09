@@ -21,7 +21,7 @@
     function change(fn, message) { try { const before = P.snapshot(); fn(); history.push(before); if (history.length > 40) history.shift(); future.length = 0; P.save(); draw(); if (message) status(message); } catch (error) { status(error.message); } }
     function setOpen(value) {
         open = value; panel.hidden = !open; document.body.classList.toggle('patch-open', open); toggle.setAttribute('aria-expanded', String(open));
-        if (open) { P.activate(); draw(); status('Connect white ports for image order. Connect a violet band to an effect’s audio port.'); }
+        if (open) { P.activate(); draw(); status('Connect white ports for image order. Connect a pink band to an effect’s audio port.'); }
         else toggle.focus();
     }
     toggle.onclick = () => setOpen(!open); $('#patch-close').onclick = () => setOpen(false);
@@ -120,7 +120,7 @@
             status(`Loading ${file.name}…`);
             element.addEventListener('canplaythrough', () => {
                 if (audioElement !== element) return;
-                draw(); status(`${file.name} ready. Connect a violet frequency port to an effect.`);
+                draw(); status(`${file.name} ready. Connect a pink frequency port to an effect.`);
             }, { once:true });
             element.addEventListener('error', () => {
                 if (audioElement === element) { draw(); status('This audio file could not be decoded. Try an MP3, WAV, or OGG file.'); }

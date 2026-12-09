@@ -581,7 +581,7 @@ const FX_CATEGORIES = {
     sift:'overlay', smartpixel:'pattern', slidestretch:'distortion', cornerpin:'distortion', automata:'overlay', pixelflow:'distortion',
     kaleid:'distortion', feedback:'overlay', timewarp:'overlay', flowfield:'distortion', freeze:'overlay'
 };
-const FX_CAT_COLORS = { color:'#6C5CE7', distortion:'#00B894', pattern:'#FDCB6E', overlay:'#E17055' };
+const FX_CAT_COLORS = { color:'#d39aa8', distortion:'#00B894', pattern:'#FDCB6E', overlay:'#E17055' };
 const FX_PARAM_MAP = {
     sepia: [{v:'sepiaIntensity',g:()=>sepiaIntensity,s:v=>sepiaIntensity=v},{v:'sepiaWarmth',g:()=>sepiaWarmth,s:v=>sepiaWarmth=v}],
     tint: [{v:'tintPreset',g:()=>tintPreset,s:v=>tintPreset=v},{v:'tintIntensity',g:()=>tintIntensity,s:v=>tintIntensity=v},{v:'tintCustomColor',g:()=>tintCustomColor,s:v=>tintCustomColor=v}],

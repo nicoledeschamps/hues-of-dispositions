@@ -740,7 +740,7 @@ function _createSublane(effectName) {
     lane.dataset.effect = effectName;
 
     let cfg = fxAudioSync[effectName];
-    let catColor = '#8B45E8';
+    let catColor = '#7c4050';
     if (typeof FX_CAT_COLORS !== 'undefined' && typeof FX_CATEGORIES !== 'undefined') {
         catColor = FX_CAT_COLORS[FX_CATEGORIES[effectName]] || catColor;
     }
@@ -808,7 +808,7 @@ function _drawSublaneWaveform(effectName, vr, dur) {
     ctx.clearRect(0, 0, w, 20);
 
     let cfg = fxAudioSync[effectName];
-    let catColor = '#8B45E8';
+    let catColor = '#7c4050';
     if (typeof FX_CAT_COLORS !== 'undefined' && typeof FX_CATEGORIES !== 'undefined') {
         catColor = FX_CAT_COLORS[FX_CATEGORIES[effectName]] || catColor;
     }
@@ -869,7 +869,7 @@ function _drawSublaneRegions(effectName, vr, dur) {
     // Remove old region overlays
     lane.querySelectorAll('.tl-sublane-region').forEach(el => el.remove());
 
-    let catColor = '#8B45E8';
+    let catColor = '#7c4050';
     if (typeof FX_CAT_COLORS !== 'undefined' && typeof FX_CATEGORIES !== 'undefined') {
         catColor = FX_CAT_COLORS[FX_CATEGORIES[effectName]] || catColor;
     }
@@ -965,7 +965,7 @@ function _setupSublaneRegionDrag(effectName, canvas) {
             let en = Math.max(dragState.startTime, dragState.currentTime);
             let x1 = ((s - vr.start) / (vr.end - vr.start)) * w;
             let x2 = ((en - vr.start) / (vr.end - vr.start)) * w;
-            ctx.fillStyle = 'rgba(139,69,232,0.25)';
+            ctx.fillStyle = 'rgba(124,64,80,0.25)';
             ctx.fillRect(x1, 0, x2 - x1, 20);
         }
     };
