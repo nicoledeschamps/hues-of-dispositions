@@ -32,7 +32,7 @@
     <title>Hues of Dispositions · orbit studio</title>
     <link rel="icon" type="image/svg+xml" href="favicon.svg">
     <link rel="preconnect" href="https://fonts.googleapis.com">
-    <link href="https://fonts.googleapis.com/css2?family=Commit+Mono:wght@400;700&display=swap" rel="stylesheet">
+    <link href="https://fonts.googleapis.com/css2?family=Commit+Mono:wght@400;700&family=Inter:wght@400;500;600&family=Playfair+Display:ital,wght@1,400;1,500&display=swap" rel="stylesheet">
     <script src="https://cdnjs.cloudflare.com/ajax/libs/p5.js/1.9.0/p5.min.js"></script>
     <style>
         :root {
@@ -166,7 +166,7 @@
             margin: 0;
             padding: 0;
             background-color: var(--bg-color);
-            font-family: 'Helvetica Neue', Helvetica, Arial, sans-serif;
+            font-family: Inter, 'Helvetica Neue', Helvetica, Arial, sans-serif;
             overflow: hidden;
             overscroll-behavior: none;
             color: var(--text-main);
@@ -2059,7 +2059,7 @@
             margin: 8px auto 0;
             max-width: 480px;
             color: rgba(243, 239, 255, 0.7);
-            font-family: "Iowan Old Style", Palatino, Georgia, serif;
+            font-family: Inter, "Helvetica Neue", Helvetica, sans-serif;
             font-size: clamp(0.95rem, 2vw, 1.2rem);
             line-height: 1.5;
         }
@@ -5398,7 +5398,7 @@
         .sync-bars:not(.is-live) span { height: 12%; opacity: 0.25; }
     </style>
     <link rel="stylesheet" href="hod-menu.css">
-    <link rel="stylesheet" href="hod-studio.css?v=20261204-orbit">
+    <link rel="stylesheet" href="hod-studio.css?v=20261208-fonts">
     <!-- Mobile debug console (eruda) — triple-tap Saturn icon to toggle -->
     <script>
     (function(){
@@ -7426,24 +7426,24 @@
 </div>
 
 <!-- App modules (order matters: core → fx → audio → timeline → mask → tracking) -->
-<script src="hod-core.js?v=20260910e"></script>
+<script src="hod-core.js?v=20261208-orbit"></script>
 <script src="hod-fx.js?v=20261119-sphere"></script>
 <script src="hod-shader-fx.js?v=20260419"></script>
 <script src="hod-overlay.js?v=20260419"></script>
 <script src="hod-audio.js?v=20260427b"></script>
-<script src="hod-timeline.js?v=20260706"></script>
+<script src="hod-timeline.js?v=20261208-orbit"></script>
 <script src="hod-mask.js?v=20260419"></script>
 <script src="hod-email-blobs.js?v=20260910d"></script>
 <script src="hod-tracking.js?v=20260910d"></script>
 <script src="hod-hands.js?v=20260422e"></script>
 <script src="hod-region-fx.js?v=20260709"></script>
-<link rel="stylesheet" href="hod-patch.css?v=20261204-orbit">
+<link rel="stylesheet" href="hod-patch.css?v=20261208-fonts">
 <script src="hod-person-mask.js?v=20261119-person"></script>
 <script src="hod-particle-sphere.js?v=20261119-person"></script>
 <script src="hod-patch-model.js"></script>
 <script src="hod-patch-engine.js?v=20261119-subject"></script>
-<script src="hod-patch-ui.js"></script>
-<script src="hod-orbit.js"></script>
+<script src="hod-patch-ui.js?v=20261208-orbit"></script>
+<script src="hod-orbit.js?v=20261208-orbit"></script>
 <script src="hod-patch-layout.js?v=20261119-workspace"></script>
 <script src="hod-patch-preview.js?v=20261119-preview"></script>
 

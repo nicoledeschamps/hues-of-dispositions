@@ -63,7 +63,8 @@ body { background: #000000; }
     border-radius: 8px;
 }
 .tb-brand-copy strong {
-    font-family: Palatino, 'Book Antiqua', serif;
+    font-family: 'Playfair Display', Palatino, 'Book Antiqua', serif;
+    font-style: italic;
     font-weight: 400;
     font-size: 21px;
     text-transform: none;
@@ -316,7 +317,7 @@ body { background: #000000; }
 #canvas-empty-state .empty-title { color: #edf1f4; }
 #canvas-empty-state .empty-tip { opacity: 0.8; }
 .onboarding-overlay { background: rgba(0, 0, 0, 0.96); }
-.onboarding-hero h1 { font-family: Palatino, 'Book Antiqua', serif; text-transform: none; letter-spacing: -1px; font-weight: 400; }
+.onboarding-hero h1 { font-family: 'Playfair Display', Palatino, 'Book Antiqua', serif; font-style: italic; text-transform: none; letter-spacing: -1px; font-weight: 400; }
 .onboarding-card { background: #101116; border-color: #393d46; border-radius: 12px; }
 .onboarding-card.is-active { border-color: #d39aa8; box-shadow: none; animation: none; }
 .onboarding-card.is-complete { background: #161b18; border-color: #53665b; }
@@ -361,7 +362,7 @@ body { background: #000000; }
     .panel .header-section { padding-bottom: 8px; margin-bottom: 0; }
     #top-bar .tb-brand-mark { width: 28px; height: 28px; }
     #top-bar .tb-brand { gap: 7px; }
-    #top-bar .tb-brand::after { content: 'H.O.D.'; font: 16px Palatino, 'Book Antiqua', serif; color: #edf1f4; }
+    #top-bar .tb-brand::after { content: 'H.O.D.'; font: italic 16px 'Playfair Display', Palatino, 'Book Antiqua', serif; color: #edf1f4; }
     .panel > #ui-controls { order: 2; }
     .panel > .guide-rail { order: 3; max-height: 180px; }
     .sheet-handle { background: #07080b; border-bottom: 1px solid #393d46; }
