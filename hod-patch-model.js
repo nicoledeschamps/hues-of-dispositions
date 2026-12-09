@@ -64,7 +64,14 @@
         }
         return graph;
     }
-    const api = { empty, connect, order, remove, insert, validate, clone };
+    // Left to right in render order (Video, effects, Composition), then any loose effects after it.
+    function arrange(graph) {
+        const next = clone(graph), chain = order(next, true);
+        const ids = ['source', ...chain, 'output', ...next.nodes.filter(n => n.kind === 'effect' && !chain.includes(n.id)).map(n => n.id)];
+        ids.forEach((id, i) => { const n = next.nodes.find(n => n.id === id); if (n) { n.x = 60 + i * 240; n.y = 40; } });
+        return next;
+    }
+    const api = { empty, connect, order, remove, insert, arrange, validate, clone };
     if (typeof module !== 'undefined') module.exports = api;
     else root.HODPatchModel = api;
 })(typeof window !== 'undefined' ? window : globalThis);

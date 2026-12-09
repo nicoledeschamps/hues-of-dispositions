@@ -21,7 +21,7 @@
     function change(fn, message) { try { const before = P.snapshot(); fn(); history.push(before); if (history.length > 40) history.shift(); future.length = 0; P.save(); draw(); if (message) status(message); } catch (error) { status(error.message); } }
     function setOpen(value) {
         open = value; panel.hidden = !open; document.body.classList.toggle('patch-open', open); toggle.setAttribute('aria-expanded', String(open));
-        if (open) { P.activate(); draw(); status('Connect white ports for image order. Connect a pink band to an effect’s audio port.'); }
+        if (open) { P.activate(); draw(); fit(); status('Connect white ports for image order. Connect a pink band to an effect’s audio port.'); }
         else toggle.focus();
     }
     toggle.onclick = () => setOpen(!open); $('#patch-close').onclick = () => setOpen(false);
@@ -71,7 +71,7 @@
     function drawInspector() {
         const n = P.graph().nodes.find(n => n.id === selected);
         if (!n || n.kind !== 'effect') {
-            inspector.innerHTML = `<span class="patch-kicker">${selected === 'audio' ? 'MODULATION' : 'PATCH NOTES'}</span><h3>${selected === 'audio' ? 'Let sound move it.' : 'Build your signal.'}</h3><p>Add an effect, then connect its white image ports. The path ending at Composition is what renders.</p><ol><li>Click an output port.</li><li>Click a matching input port.</li><li>Select a node to shape its effect.</li></ol><p>Violet wires connect a frequency band to one numeric parameter. Upload audio on the Frequency bands node, or choose microphone/video audio in the Audio tab.</p><button id="patch-go-audio">Open Audio controls ↗</button><p class="patch-fine">Drag node headers to arrange. Scroll to pan. Select a wire to disconnect it. Patch stays active when you close this workspace.</p>${!shaderFX.ready ? '<p class="patch-fine">GPU effects need WebGL. CPU effects remain available.</p>' : ''}`;
+            inspector.innerHTML = `<span class="patch-kicker">${selected === 'audio' ? 'MODULATION' : 'PATCH NOTES'}</span><h3>${selected === 'audio' ? 'Let sound move it.' : 'Build your signal.'}</h3><p>Add an effect, then connect its white image ports. The path ending at Composition is what renders.</p><ol><li>Click an output port.</li><li>Click a matching input port.</li><li>Select a node to shape its effect.</li></ol><p>Pink wires connect a frequency band to one numeric parameter. Upload audio on the Frequency bands node, or choose microphone/video audio in the Audio tab.</p><button id="patch-go-audio">Open Audio controls ↗</button><p class="patch-fine">Drag node headers to arrange. Scroll to pan. Select a wire to disconnect it. Patch stays active when you close this workspace.</p>${!shaderFX.ready ? '<p class="patch-fine">GPU effects need WebGL. CPU effects remain available.</p>' : ''}`;
             $('#patch-go-audio').onclick = () => { setOpen(false); window.switchSection('audio'); }; return;
         }
         inspector.innerHTML = `<span class="patch-kicker">EFFECT / INSPECTOR</span><h3>${esc(P.label(n.id))}</h3><div class="patch-inspector-actions"><button id="patch-bypass" aria-pressed="${n.bypass}">${n.bypass ? 'Enable effect' : 'Bypass'}</button><button id="patch-remove">Remove</button></div><div id="patch-parameters"></div>${audioForm(n.id)}<div class="patch-inspector-section"><h3>Image order</h3><div class="patch-inspector-actions"><button id="patch-earlier">← Earlier</button><button id="patch-later">Later →</button></div><p>${M.order(P.graph()).includes(n.id) ? 'Connected to Composition.' : 'This effect is bypassed or outside the output path.'}</p></div>`;
@@ -143,7 +143,7 @@
         const portButton = e.target.closest('.patch-port');
         if (portButton) {
             const p = portButton.dataset;
-            if (p.direction === 'out') { pending = { id:p.id, type:p.type, band:p.band }; status(`Connect ${p.band || P.label(p.id)} to a ${p.type === 'audio' ? 'violet audio' : 'white image'} input. Escape cancels.`); return; }
+            if (p.direction === 'out') { pending = { id:p.id, type:p.type, band:p.band }; status(`Connect ${p.band || P.label(p.id)} to a ${p.type === 'audio' ? 'pink audio' : 'white image'} input. Escape cancels.`); return; }
             if (!pending) { status('Choose an output port first.'); return; }
             if (pending.type !== p.type) { status('Image and audio ports have different signal types.'); return; }
             const from = pending;
@@ -168,7 +168,13 @@
     panel.onkeyup = e => e.stopPropagation();
     $('#patch-undo').onclick = () => { if (!history.length) return; future.push(P.snapshot()); P.restore(history.pop()); draw(); status('Undid patch edit.'); };
     $('#patch-redo').onclick = () => { if (!future.length) return; history.push(P.snapshot()); P.restore(future.pop()); draw(); status('Redid patch edit.'); };
-    $('#patch-layout').onclick = () => change(() => { const g = M.clone(P.graph()), chain = M.order(g,true), ids = ['source',...chain,'output',...g.nodes.filter(n => n.kind === 'effect' && !chain.includes(n.id)).map(n=>n.id)]; ids.forEach((id,i) => { const n = g.nodes.find(n=>n.id===id); n.x = 60+i*240; n.y = 40; }); P.setGraph(g); canvas.scrollTo(0,0); }, 'Nodes arranged in render order.');
+    $('#patch-layout').onclick = () => change(() => { P.setGraph(M.arrange(P.graph())); canvas.scrollTo(0,0); fit(); }, 'Nodes arranged in render order.');
+    // Opening Patch: shrink the view so the whole chain fits across (never below 50%).
+    function fit() {
+        const graph = P.graph(), width = Math.max(...graph.nodes.map(n => n.x + 260));
+        const room = canvas.clientWidth - 24;
+        setZoom(room > 0 && width > room ? room / width : 1); canvas.scrollTo(0, 0);
+    }
     function setZoom(value) { zoom = Math.max(.5,Math.min(1.5,value)); world.style.zoom = zoom; $('#patch-zoom').textContent = `${Math.round(zoom*100)}%`; drawWires(); }
     $('#patch-zoom-out').onclick = () => setZoom(zoom-.1); $('#patch-zoom-in').onclick = () => setZoom(zoom+.1);
     $('#patch-save').onclick = () => { const url = URL.createObjectURL(new Blob([JSON.stringify(P.snapshot(),null,2)],{type:'application/json'})); const a=document.createElement('a'); a.href=url; a.download='hues-patch.json'; a.click(); setTimeout(()=>URL.revokeObjectURL(url),1000); status('Patch saved with effect settings and audio mappings. Media is not included.'); };

@@ -79,3 +79,15 @@ test('legacy particle patches upgrade to sphere mode and round-trip new Subject 
     P.restore(graph);assert.equal(values[7],'sphere');assert.equal(P.snapshot().params.particlesphere.length,10);
     const saved=P.snapshot();saved.params.particlesphere[7]='subject';P.restore(saved);assert.equal(values[7],'subject');
 });
+test('arrange lays the chain out left to right in render order, loose nodes after, without mutating input', () => {
+    let graph = chain();
+    graph.nodes.find(n => n.id === 'sepia').x = 900; graph.nodes.find(n => n.id === 'dither').y = 500;
+    const before = M.clone(graph), out = M.arrange(graph);
+    assert.deepEqual(graph, before);
+    const x = id => out.nodes.find(n => n.id === id).x;
+    assert.ok(x('source') < x('sepia') && x('sepia') < x('dither') && x('dither') < x('output'));
+    assert.ok(out.nodes.every(n => n.y === 40));
+    assert.deepEqual(M.order(out), M.order(graph));
+    const loose = M.arrange({ ...graph, edges: graph.edges.filter(e => e.to !== 'dither' && e.from !== 'dither').concat([{ from: 'sepia', to: 'output' }]) });
+    assert.ok(loose.nodes.find(n => n.id === 'dither').x > loose.nodes.find(n => n.id === 'output').x);
+});

@@ -11,9 +11,13 @@ const HODPatch = (() => {
     }
     function sync() {
         if (!enabled) return;
+        const members = () => graph.nodes.filter(n => n.kind === 'effect').map(n => n.id).sort().join(' ');
+        const before = members();
         for (const node of [...graph.nodes]) if (node.kind === 'effect' && !activeEffects.has(node.id)) graph = M.remove(graph, node.id);
         const ordered = [...cpuOrder.filter(id => !SHADER_EFFECT_REGISTRY[id]), ...SHADER_CHAIN_ORDER, ...activeEffects];
         for (const id of ordered) if (activeEffects.has(id) && catalog().includes(id)) graph = M.insert(graph, id);
+        // The look changed outside Patch (a preset or an effect card): lay the new chain out tidily.
+        if (members() !== before) graph = M.arrange(graph);
         for (const n of graph.nodes) if (n.kind === 'effect') n.bypass = hiddenEffects.has(n.id);
     }
     function activate() { if (!enabled) { enabled = true; sync(); revision++; } }
