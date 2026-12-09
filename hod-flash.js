@@ -90,9 +90,12 @@
     }
 
     // A note under the effect controls while an effect that can flash is on screen.
+    // Calm on their own, but music sync on them makes the whole picture pulse in brightness.
+    const AUDIO_BRIGHT = ['bricon', 'exposure', 'levels', 'threshold', 'rgbgain', 'bloom', 'led'];
+
     function noteFor(id) {
         let note = document.getElementById('flash-note');
-        const why = FLASH_FX[id];
+        const why = FLASH_FX[id] || (AUDIO_BRIGHT.includes(id) ? 'with music sync on, brightness pulses on every beat' : '');
         if (!why) { if (note) note.hidden = true; return; }
         if (!note) {
             note = document.createElement('div');
