@@ -5654,10 +5654,13 @@ function findParamControl(effectName, p) {
     let dashed = p.v.replace(/([A-Z])/g, '-$1').toLowerCase();
     let flat = p.v.toLowerCase();
     let squash = (sid) => sid.replace(/^slider-/, '').replace(/-/g, '').toLowerCase();
-    return sliders.find(c => c.sid.includes(dashed))
+    let ctrl = sliders.find(c => c.sid.includes(dashed))
         || sliders.find(c => squash(c.sid).endsWith(flat))
-        || sliders.find(c => typeof c.setter === 'function' && new RegExp('\\b' + p.v + '\\s*=(?!=)').test(String(c.setter)))
-        || null;
+        || sliders.find(c => typeof c.setter === 'function' && new RegExp('\\b' + p.v + '\\s*=(?!=)').test(String(c.setter)));
+    if (!ctrl) return null;
+    // Some sliders show 10x the real value (setter: v => x = v/10). scale = slider units per real unit.
+    let m = typeof ctrl.setter === 'function' && /=\s*v\s*\/\s*(\d+(?:\.\d+)?)\s*[;}]?\s*$/.exec(String(ctrl.setter).trim());
+    return Object.assign({}, ctrl, { scale: m ? parseFloat(m[1]) : 1 });
 }
 
 // ── RECORDING ─────────────────────────────
@@ -5728,24 +5731,24 @@ function startRecording() {
     try {
         mediaRecorder = new MediaRecorder(combinedStream, { mimeType, videoBitsPerSecond: bitrate });
     } catch (err) {
-        console.error('Recording could not start', err);
-        if (recordingAudioDest && audioGainNode) { try { audioGainNode.disconnect(recordingAudioDest); } catch (e) {} recordingAudioDest = null; }
-        if (recordingVideoTrack) { try { recordingVideoTrack.stop(); } catch (e) {} recordingVideoTrack = null; }
-        recordingCanvas = null; recordingCtx = null;
-        if (window.HODExport) HODExport.say('recording could not start in this browser · try the other format');
+        failedRecordingStart(err);
         return;
     }
     const wantedFmt = exportSet.format === 'mp4' ? 'video/mp4' : 'video/webm';
     const fmtNote = mimeType.startsWith(wantedFmt) ? '' : ` · this browser can't make ${exportSet.format.toUpperCase()}, so it saves as ${mimeType.startsWith('video/mp4') ? 'MP4' : 'WEBM'}`;
 
+    // each take keeps its own list, so a quick stop-then-record can't mix two takes into one file
+    const takeChunks = [];
+    recordedChunks = takeChunks;
     mediaRecorder.ondataavailable = (e) => {
-        if (e.data.size > 0) recordedChunks.push(e.data);
+        if (e.data.size > 0) takeChunks.push(e.data);
     };
 
     mediaRecorder.onstop = () => {
-        lastRecordedBlob = new Blob(recordedChunks, { type: mimeType });
+        lastRecordedBlob = new Blob(takeChunks, { type: mimeType });
         lastRecordedExt = mimeType.startsWith('video/mp4') ? 'mp4' : 'webm';
-        recordedChunks = [];
+        takeChunks.length = 0;
+        if (recordedChunks === takeChunks) recordedChunks = [];
         if (ui.btnSave) ui.btnSave.style.borderColor = '#e5e5e5';
         let tbSaveEl = document.getElementById('tb-save');
         if (tbSaveEl) tbSaveEl.style.borderColor = '#e5e5e5';
@@ -5763,7 +5766,7 @@ function startRecording() {
     };
 
     // No timeslice — collect all data on stop to avoid chunk boundary quality drops
-    mediaRecorder.start();
+    try { mediaRecorder.start(); } catch (err) { mediaRecorder = null; failedRecordingStart(err); return; }
     isRecording = true;
     recordingStartTime = millis();
     if (ui.btnRecord) { ui.btnRecord.classList.add('recording'); ui.btnRecord.innerHTML = `<svg viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12"/></svg> Stop`; }
@@ -5771,6 +5774,15 @@ function startRecording() {
     let tbRec = document.getElementById('tb-record');
     if (tbRec) tbRec.classList.add('recording');
     if (window.HODExport) { HODExport.syncButtons(true, !!lastRecordedBlob); HODExport.say(`recording ${recW}×${recH} at ${exportSet.fps} fps · press STOP when you are done${fmtNote}`); }
+}
+
+// Recording couldn't start: let go of the capture track and audio link, and say so
+function failedRecordingStart(err) {
+    console.error('Recording could not start', err);
+    if (recordingAudioDest && audioGainNode) { try { audioGainNode.disconnect(recordingAudioDest); } catch (e) {} recordingAudioDest = null; }
+    if (recordingVideoTrack) { try { recordingVideoTrack.stop(); } catch (e) {} recordingVideoTrack = null; }
+    recordingCanvas = null; recordingCtx = null; recordingPacer = null;
+    if (window.HODExport) HODExport.say('recording could not start in this browser · try the other format');
 }
 
 function stopRecording() {

@@ -2144,6 +2144,8 @@ function randomizeEffect(effectName) {
                 let min = parseFloat(matched.min), max = parseFloat(matched.max);
                 val = min + Math.random() * (max - min);
                 val = parseFloat(matched.step) < 1 ? Math.round(val * 10) / 10 : Math.round(val);
+                let c = typeof findParamControl === 'function' ? findParamControl(effectName, p) : null;
+                if (c && c.scale && c.scale !== 1) val = val / c.scale;   // slider shows 10x: write the real value
             } else {
                 return;   // no slider to read a range from: leave this one as it is rather than guess
             }

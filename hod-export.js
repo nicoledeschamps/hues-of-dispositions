@@ -65,7 +65,7 @@
     return {
       size: chosen('export-res-buttons', 'source'),
       format: chosen('export-format-buttons', 'webm'),
-      fps: clampFps($('slider-export-fps') ? $('slider-export-fps').value : 30),
+      fps: clampFps($('val-export-fps') && $('val-export-fps').value !== '' ? $('val-export-fps').value : ($('slider-export-fps') ? $('slider-export-fps').value : 30)),   // the typed box keeps exact values the slider's steps would round
       quality: chosen('export-quality-buttons', 'high'),
     };
   };

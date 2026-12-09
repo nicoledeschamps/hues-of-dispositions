@@ -507,7 +507,8 @@ function applyPerEffectAudioSync() {
         if (cfg._ctrlFor !== cfg.paramIndex) { cfg._ctrl = findParamControl(effectName, p); cfg._ctrlFor = cfg.paramIndex; }
         let ctrl = cfg._ctrl;
         if (!ctrl) continue;
-        let minVal = ctrl.min, maxVal = ctrl.max;
+        let scale = ctrl.scale || 1;   // slider units per real unit (a few sliders show 10x)
+        let minVal = ctrl.min / scale, maxVal = ctrl.max / scale;
         let sliderSid = ctrl.sid, valId = ctrl.vid;
 
         // Modulate: lerp from baseline toward max using smoothed energy
@@ -520,7 +521,7 @@ function applyPerEffectAudioSync() {
         if (doUI && sliderSid) {
             let sl = document.getElementById(sliderSid);
             let inp = document.getElementById(valId);
-            let displayVal = Math.round(modulated);
+            let displayVal = Math.round(modulated * scale);
             if (sl) sl.value = displayVal;
             if (inp) inp.value = displayVal;
         }
