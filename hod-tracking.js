@@ -76,9 +76,11 @@ function shuffleArray(arr) {
 // ── STABLE BLOB PICKING (pure; unit-tested in tests/hod-tracking-stable.test.cjs) ──
 // Blobs used to be re-picked at random from all matching pixels on every tracking
 // tick, so boxes jumped around. Instead: matching grid cells are grouped into
-// connected shapes (largest first), then remaining slots go to the cell nearest
-// each existing blob, then to cells in a fixed per-position order. Same input →
-// same picks, so boxes stay on the thing they are following.
+// connected shapes (largest first); each shape gets a box at its centre, and the
+// remaining slots are shared out between shapes by size and placed at fixed spots
+// *within* each shape (e.g. a third of the way across it). When the shape moves,
+// those spots move with it, so boxes ride along instead of staying put on screen
+// while the shape slides underneath them. Same input → same picks.
 
 // Deterministic pseudo-random in [0,1) for an integer pair (replaces Math.random picks).
 function stableHash01(x, y) {
@@ -108,12 +110,12 @@ function groupGridCells(cands, gridSize) {
         if (seen[i]) continue;
         seen[i] = 1;
         const stack = [i], idx = [];
-        let sx = 0, sy = 0, sr = 0, sg = 0, sb = 0;
+        let sx = 0, sy = 0, sxx = 0, syy = 0, sr = 0, sg = 0, sb = 0;
         while (stack.length) {
             const j = stack.pop();
             idx.push(j);
             const cj = cands[j], rgb = _candRGB(cj.c);
-            sx += cj.x; sy += cj.y; sr += rgb[0]; sg += rgb[1]; sb += rgb[2];
+            sx += cj.x; sy += cj.y; sxx += cj.x * cj.x; syy += cj.y * cj.y; sr += rgb[0]; sg += rgb[1]; sb += rgb[2];
             const gx = Math.round(cj.x / gridSize), gy = Math.round(cj.y / gridSize);
             for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
                 if (!dx && !dy) continue;
@@ -122,11 +124,22 @@ function groupGridCells(cands, gridSize) {
             }
         }
         const m = idx.length;
-        groups.push({ x: sx / m, y: sy / m, n: m, rgb: [sr / m, sg / m, sb / m], idx });
+        const mx = sx / m, my = sy / m;
+        groups.push({ x: mx, y: my, n: m, rgb: [sr / m, sg / m, sb / m], idx,
+            sdx: Math.sqrt(Math.max(0, sxx / m - mx * mx)), sdy: Math.sqrt(Math.max(0, syy / m - my * my)) });
     }
     groups.sort((a, b) => b.n - a.n || a.y - b.y || a.x - b.x);
     return groups;
 }
+
+// Van der Corput / Halton sequence: well-spread fractions in [0,1) — index 1 → 1/2, 2 → 1/4, 3 → 3/4 …
+function _halton(i, base) {
+    let f = 1, r = 0;
+    while (i > 0) { f /= base; r += f * (i % base); i = Math.floor(i / base); }
+    return r;
+}
+
+function _cellBefore(a, b) { return !b || a.y < b.y || (a.y === b.y && a.x < b.x); }
 
 // Choose up to numPoints positions from cands ([{x,y,c}]) in a repeatable way.
 // opts: { gridSize (0 = not on a grid), prev: [{x,y}] existing blob positions in the
@@ -194,42 +207,96 @@ function selectStableCandidates(cands, numPoints, opts) {
             }
             groups = groups.slice().sort((a, b) => score.get(b) - score.get(a) || b.n - a.n || a.y - b.y || a.x - b.x);
         }
+        const chosen = [];
         for (let g = 0; g < groups.length && picks.length < numPoints; g++) {
             const gr = groups[g];
             if (gr.n === 1) { used[gr.idx[0]] = 1; picks.push(cands[gr.idx[0]]); continue; }
             const c = opts.makeColor ? opts.makeColor(gr.rgb) : cands[gr.idx[0]].c;
             picks.push({ x: gr.x, y: gr.y, c });
+            chosen.push(gr);
+        }
+        if (picks.length >= numPoints) return picks;
+        // 2. Riders: share the remaining slots between the chosen shapes by size. A shape's
+        //    k-th extra box sits at a fixed spot relative to the shape's centre and
+        //    spread, so it moves smoothly with the shape (not in whole grid steps); it
+        //    takes the colour of the nearest matching cell, and snaps to that cell if
+        //    the spot itself is off the shape.
+        //    Shares are proportional to cells per shape (largest remainder), capped at the cells it has.
+        const extra = chosen.map(() => 0);
+        let left = numPoints - picks.length;
+        while (left > 0) {
+            let capSum = 0;
+            for (let g = 0; g < chosen.length; g++) capSum += chosen[g].n - 1 - extra[g];
+            if (capSum <= 0) break;
+            const share = chosen.map((gr, g) => left * (gr.n - 1 - extra[g]) / capSum);
+            let given = 0;
+            for (let g = 0; g < chosen.length; g++) { const f = Math.floor(share[g]); extra[g] += f; given += f; }
+            const order = chosen.map((_, g) => g).filter(g => extra[g] < chosen[g].n - 1)
+                .sort((a, b) => (share[b] % 1) - (share[a] % 1) || a - b);
+            for (let q = 0; q < order.length && given < left; q++) { extra[order[q]]++; given++; }
+            left -= given;
+            if (!given) break;
+        }
+        // Cell lookup so each box only searches the cells around its spot.
+        const cellAt = new Map(), groupOf = new Int32Array(n).fill(-1);
+        for (let i = 0; i < n; i++) cellAt.set(Math.round(cands[i].x / grid) * 65536 + Math.round(cands[i].y / grid), i);
+        for (let g = 0; g < chosen.length; g++) for (const i of chosen[g].idx) groupOf[i] = g;
+        const RIDE_REACH = 3; // cells searched around each spot
+        for (let g = 0; g < chosen.length; g++) {
+            const gr = chosen[g];
+            if (extra[g] * 2 > gr.n - 1) {
+                // Boxes cover most of this shape: use its cells in a fixed order (the shape is
+                // filled, so boxes go wherever it goes), skipping the per-spot search.
+                const cells = gr.idx.filter(i => !used[i])
+                    .sort((a, b) => stableHash01(cands[a].x, cands[a].y) - stableHash01(cands[b].x, cands[b].y));
+                for (let q = 0; q < cells.length && q < extra[g]; q++) { used[cells[q]] = 1; picks.push(cands[cells[q]]); }
+                continue;
+            }
+            for (let k = 1; k <= extra[g]; k++) {
+                // 1.6 standard deviations ≈ 90% of the way to the edge of an even shape.
+                const tx = gr.x + (_halton(k, 2) - 0.5) * 2 * 1.6 * gr.sdx;
+                const ty = gr.y + (_halton(k, 3) - 0.5) * 2 * 1.6 * gr.sdy;
+                const cx = Math.round(tx / grid), cy = Math.round(ty / grid);
+                let best = -1, bestD2 = Infinity, bestFar = -1, bestFarD2 = Infinity;
+                const look = (gx, gy) => {
+                    const i = cellAt.get(gx * 65536 + gy);
+                    if (i === undefined || used[i] || groupOf[i] !== g) return;
+                    const ex = cands[i].x - tx, ey = cands[i].y - ty, d2 = ex * ex + ey * ey;
+                    // Ties break by position (not input order), so the same cells give the same picks.
+                    if (d2 < bestD2 || (d2 === bestD2 && _cellBefore(cands[i], cands[best]))) { bestD2 = d2; best = i; }
+                    if ((d2 < bestFarD2 || (d2 === bestFarD2 && _cellBefore(cands[i], cands[bestFar]))) && !tooClose(cands[i].x, cands[i].y)) { bestFarD2 = d2; bestFar = i; }
+                };
+                let stopAt = RIDE_REACH;
+                for (let r = 0; r <= stopAt; r++) {
+                    if (r === 0) look(cx, cy);
+                    else {
+                        for (let d = -r; d <= r; d++) { look(cx + d, cy - r); look(cx + d, cy + r); }
+                        for (let d = -r + 1; d <= r - 1; d++) { look(cx - r, cy + d); look(cx + r, cy + d); }
+                    }
+                    // One more ring after the first well-spaced hit settles the nearest one.
+                    if (bestFar >= 0 && stopAt > r + 1) stopAt = r + 1;
+                }
+                const pick = bestFar >= 0 ? bestFar : best;
+                if (pick < 0) continue; // spot is off the shape (e.g. a ring's hole): the fill step uses the slot
+                used[pick] = 1;
+                const pd2 = pick === best ? bestD2 : bestFarD2, near = grid * 0.75;
+                picks.push(pd2 <= near * near && !tooClose(tx, ty) ? { x: tx, y: ty, c: cands[pick].c } : cands[pick]);
+            }
         }
     }
     if (picks.length >= numPoints) return picks;
 
-    // 2. Followers: keep each existing blob on the matching cell nearest to it.
-    if (prev.length && maxD && numPoints < n) {
+    // 2b. Without a grid (clustered points): keep each existing blob on the point nearest to it.
+    if (!grid && prev.length && maxD && numPoints < n) {
         const maxD2 = maxD * maxD;
-        let at = null, reach = 0;
-        if (grid) {
-            at = new Map();
-            for (let i = 0; i < n; i++) at.set(Math.round(cands[i].x / grid) * 65536 + Math.round(cands[i].y / grid), i);
-            reach = Math.ceil(maxD / grid);
-        }
         for (let p = 0; p < prev.length && picks.length < numPoints; p++) {
             const px = prev[p].x, py = prev[p].y;
             if (tooClose(px, py)) continue;
             let best = -1, bestD2 = maxD2;
-            if (at) {
-                const gx = Math.round(px / grid), gy = Math.round(py / grid);
-                for (let dy = -reach; dy <= reach; dy++) for (let dx = -reach; dx <= reach; dx++) {
-                    const i = at.get((gx + dx) * 65536 + (gy + dy));
-                    if (i === undefined || used[i]) continue;
-                    const ex = cands[i].x - px, ey = cands[i].y - py, d2 = ex * ex + ey * ey;
-                    if (d2 < bestD2 || (d2 === bestD2 && i < best)) { bestD2 = d2; best = i; }
-                }
-            } else {
-                for (let i = 0; i < n; i++) {
-                    if (used[i]) continue;
-                    const ex = cands[i].x - px, ey = cands[i].y - py, d2 = ex * ex + ey * ey;
-                    if (d2 < bestD2) { bestD2 = d2; best = i; }
-                }
+            for (let i = 0; i < n; i++) {
+                if (used[i]) continue;
+                const ex = cands[i].x - px, ey = cands[i].y - py, d2 = ex * ex + ey * ey;
+                if (d2 < bestD2) { bestD2 = d2; best = i; }
             }
             if (best >= 0 && !tooClose(cands[best].x, cands[best].y)) { used[best] = 1; picks.push(cands[best]); }
         }

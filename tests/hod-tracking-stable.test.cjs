@@ -59,11 +59,39 @@ test('shape centres move smoothly with the shape instead of hopping between cell
     assert.equal(at(1).x, 30);
 });
 
-test('followers stay on the cell nearest each existing blob', () => {
-    const cands = block(0, 0, 10, 10);
-    const prev = [{x: 12, y: 71}, {x: 88, y: 9}];
-    const picks = Array.from(selectStableCandidates(cands, 3, {gridSize: G, prev, maxDist: 30}), key);
-    assert.deepEqual(picks, ['45,45', '10,70', '90,10']);
+test('boxes ride on a moving shape instead of staying put on screen', () => {
+    // A big 10x10 shape slides 3 cells right: every box must slide with it.
+    const prevNear = [{x: 12, y: 71}, {x: 88, y: 9}];
+    const a = selectStableCandidates(block(0, 0, 10, 10), 6, {gridSize: G, prev: prevNear, maxDist: 30});
+    const b = selectStableCandidates(block(3, 0, 10, 10), 6, {gridSize: G, prev: prevNear, maxDist: 30});
+    assert.equal(a.length, 6); assert.equal(b.length, 6);
+    for (let i = 0; i < 6; i++) { assert.equal(b[i].x - a[i].x, 30); assert.equal(b[i].y, a[i].y); }
+    // Spread over the shape, not bunched in one spot.
+    const xs = Array.from(a, p => p.x), ys = Array.from(a, p => p.y);
+    assert.ok(Math.max(...xs) - Math.min(...xs) >= 40 && Math.max(...ys) - Math.min(...ys) >= 40);
+});
+
+test('bigger shapes get more boxes; a k-th box keeps its spot as more are added', () => {
+    const cands = [...block(0, 0, 12, 12), ...block(30, 30, 4, 4)];
+    const picks = Array.from(selectStableCandidates(cands, 10, {gridSize: G}));
+    const inBig = picks.filter(p => p.x < 200).length;
+    assert.ok(inBig >= 7, 'big shape gets most boxes: ' + inBig);
+    const five = Array.from(selectStableCandidates(block(0, 0, 12, 12), 5, {gridSize: G}), key);
+    const eight = Array.from(selectStableCandidates(block(0, 0, 12, 12), 8, {gridSize: G}), key);
+    assert.deepEqual(eight.slice(0, 5), five);
+});
+
+test('a ring-shaped shape (spots in its hole) still gets every box it asked for', () => {
+    const ring = block(0, 0, 5, 5).filter(c => !(c.x >= 10 && c.x <= 30 && c.y >= 10 && c.y <= 30));
+    const picks = Array.from(selectStableCandidates(ring, 8, {gridSize: G}));
+    assert.equal(picks.length, 8);
+    for (const p of picks) assert.ok(Number.isFinite(p.x) && Number.isFinite(p.y));
+});
+
+test('without a grid (clustered points), existing blobs keep their nearest point', () => {
+    const pts = [{x: 0, y: 0}, {x: 50, y: 0}, {x: 100, y: 0}, {x: 150, y: 0}].map(p => ({x: p.x, y: p.y, c: {levels: [1, 2, 3]}}));
+    const picks = Array.from(selectStableCandidates(pts, 2, {gridSize: 0, prev: [{x: 148, y: 2}, {x: 52, y: 1}], maxDist: 30}), key);
+    assert.deepEqual(picks, ['150,0', '50,0']);
 });
 
 test('face landmarks (byIndex) always pick the same landmark subset', () => {
