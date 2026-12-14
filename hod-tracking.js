@@ -4,8 +4,13 @@
 // ══════════════════════════════════════════
 
 // ── PERFORMANCE (Tier 4) ─────────────────
-let _cachedCandidates = null; // reuse candidates when video is paused
-const FACE_MIN_DETECT_MS = 140; // face landmarks: ≤ ~7 detections/s (was ~2-3/s; 75 ms cost ~7 fps)
+// The freeze cache below is the only cache. A second, unkeyed candidate
+// list used to survive a seek or a change of colour on a paused frame.
+let _trackingSource = null, _trackingMode = 0, _trackingTime = -1;
+let _trackingSeek = 0;
+function noteTrackingSeek() { _trackingSeek++; }
+let _seenSeek = 0;
+const FACE_MIN_DETECT_MS = 90; // MediaPipe cost is separate from the marker draw rate.
 let _faceLastDetectMs = -Infinity;
 
 // Pause freeze: while the video is paused, blobs stay exactly as last derived —
@@ -14,9 +19,98 @@ let _faceLastDetectMs = -Infinity;
 let _pauseFreezeSig = null;
 let _pauseFreezePoints = null;
 
+const componentModes = { 1: 'hue', 2: 'hue', 3: 'motion', 5: 'hue', 6: 'light', 7: 'dark',
+    8: 'edges', 9: 'vivid', 10: 'warm', 11: 'cool', 13: 'hue', 21: 'contrast' };
+const components = new HODShapes.Tracker();
+let onePerShape = false;
+let shapeMinimum = .0006;
+let joinShapeGaps = false;
+let shapeActive = false;
+
+function bindShapeControls() {
+    const toggle = document.getElementById('shape-enabled');
+    const area = document.getElementById('shape-min');
+    document.getElementById('shape-bridge').addEventListener('change', event => {
+        joinShapeGaps = event.target.checked;
+        _lastMotionFrameId = null;
+    });
+    toggle.addEventListener('change', () => {
+        onePerShape = toggle.checked;
+        document.getElementById('shape-options').hidden = !onePerShape;
+        _pauseFreezeSig = _lastMotionFrameId = null;
+        updateShapeMode();
+    });
+    area.addEventListener('input', () => {
+        shapeMinimum = Number(area.value) / 10000;
+        document.getElementById('shape-area').textContent = (shapeMinimum * 100).toFixed(2) + '%';
+        _lastMotionFrameId = null;
+    });
+}
+
+function updateShapeMode() {
+    const active = onePerShape && !!componentModes[currentMode];
+    if (active !== shapeActive) {
+        shapeActive = active;
+        document.body.classList.toggle('shape-active', shapeActive);
+        _pauseFreezeSig = _lastMotionFrameId = null;
+        _persistentBlobs = []; trackedPoints = [];
+        components.clear();
+    }
+    if (onePerShape && !active) {
+        const status = document.getElementById('shape-status');
+        if (status.textContent !== 'Use Color, Motion, Bright or Dark for shape boxes.') {
+            status.textContent = 'Use Color, Motion, Bright or Dark for shape boxes.';
+        }
+    }
+}
+
+// Keep the existing picture styles, line styles, trails and region shaders.
+// Position the box on the measured bounds and keep the centroid separately.
+function trackComponents() {
+    const w = videoEl.width, h = videoEl.height, v = videoEl.elt;
+    if (!w || !h || !v || v.seeking) return;
+    const hue = currentMode === 1 ? 210 : currentMode === 2 ? 0 :
+        currentMode === 13 ? (customHue + 180) % 360 : customHue;
+    const roi = _roiEnabled && _roiRect ? [_roiRect.x1 / w, _roiRect.y1 / h, _roiRect.x2 / w, _roiRect.y2 / h] : null;
+    const shapes = components.video(v, { mode: componentModes[currentMode], hue,
+        sensitivity: paramValues[1], limit: Math.floor(paramValues[0]), minArea: shapeMinimum,
+        smoothing: _blobSmoothing, roi, outlines: false, bridge: joinShapeGaps
+    }, usingWebcam ? performance.now() : Math.round(v.currentTime * 1000));
+    const old = new Map(_persistentBlobs.map(b => [b.id, b]));
+    const sx = w / components.w, sy = h / components.h;
+    _persistentBlobs = shapes.map(s => {
+        const c = videoToScreenCoords((s.left + s.right) * .5 * sx, (s.top + s.bottom) * .5 * sy);
+        const ink = color(...s.rgb);
+        const b = old.get(s.id) || new PersistentBlob(c.x, c.y, ink, 0, s.id);
+        b.prevPos.set(b._tx ?? c.x, b._ty ?? c.y);
+        b._tx = c.x; b._ty = c.y;
+        b.cor = ink; b.brightness = _fastBrightness(ink);
+        b._fade = b._fadeTarget = 1;
+        b.velocity.set(c.x - b.prevPos.x, c.y - b.prevPos.y);
+        b.age = s.age; b.state = 'active'; b.matchedThisFrame = true;
+        b.width = (s.right - s.left) * videoW / components.w;
+        b.height = (s.bottom - s.top) * videoH / components.h;
+        b.centroid = videoToScreenCoords(s.cx * sx, s.cy * sy);
+        b.area = s.area;
+        if (!videoPlaying) b.posicao.set(c.x, c.y);
+        if (_persistenceEnabled) {
+            b.trail.push({ x: c.x, y: c.y });
+            if (b.trail.length > _trailLength) b.trail.shift();
+        }
+        return b;
+    });
+    trackedPoints = _persistentBlobs.filter(b => b.age >= _minBlobAge);
+    const n = trackedPoints.length;
+    const status = document.getElementById('shape-status');
+    const text = n + (n === 1 ? ' shape' : ' shapes') + ' in view. Quantity sets the limit, up to 32.';
+    if (status.textContent !== text) status.textContent = text;
+}
+
 function _pausedTrackingSig() {
     let roi = (_roiEnabled && _roiRect) ? _roiRect.x1 + ',' + _roiRect.y1 + ',' + _roiRect.x2 + ',' + _roiRect.y2 : '';
-    return [currentMode, customHue, paramValues[0], paramValues[1], paramValues[4], paramValues[6],
+    return [globalThis.HODPoints?.revision, currentMode === 22 ? _handSample : 0, _trackingSeek, shapeActive, shapeMinimum, joinShapeGaps, videoEl?.elt?.currentTime, videoX, videoY, videoW, videoH,
+            window.mpFaceLandmarkerReady, maskReady, maskClickNorm?.x, maskClickNorm?.y,
+            _bgRefFrame ? 1 : 0, currentMode, customHue, paramValues[0], paramValues[1], paramValues[4], paramValues[6],
             _clusterEnabled, _clusterEps, _clusterMinPts, _dedupRadius, _persistenceEnabled,
             _blobSmoothing, _maxMoveDistance, _minBlobAge, _persistDuration, _reviveEnabled, roi].join('|');
 }
@@ -456,7 +550,7 @@ function matchAndUpdateBlobs(candidates, numPoints, blobVarLevel) {
     let screenCandidates = [];
     for (let i = 0; i < picked.length; i++) {
         let sc = videoToScreenCoords(picked[i].x, picked[i].y);
-        screenCandidates.push({ x: sc.x, y: sc.y, c: picked[i].c, used: false });
+        screenCandidates.push({ x: sc.x, y: sc.y, c: picked[i].c, feature: picked[i].feature, used: false });
     }
 
     let maxDist = _maxMoveDistance;
@@ -491,8 +585,9 @@ function matchAndUpdateBlobs(candidates, numPoints, blobVarLevel) {
         for (let k = 0; k < cnt; k++) {
             const bi = near ? near[k] : k;
             if (blobs[bi].state === 'expired') continue;
+            if (blobs[bi].feature !== screenCandidates[ci].feature) continue;
             const dx = px[bi] - cx, dy = py[bi] - cy, d2 = dx * dx + dy * dy;
-            if (d2 > maxDist2) continue;
+            if (d2 > maxDist2 && screenCandidates[ci].feature == null) continue;
             const tr = tier[bi];
             // keep `best` sorted, at most PAIRS_PER_CAND long
             let at = best.length;
@@ -518,7 +613,9 @@ function matchAndUpdateBlobs(candidates, numPoints, blobVarLevel) {
         blob.prevPos.set(blob._tx, blob._ty);
 
         // EMA smoothing (Tier 2)
-        let sm = _blobSmoothing;
+        // MediaPipe already smooths its landmarks. A second moving average
+        // makes fast gestures appear to miss the fingertips.
+        let sm = cand.feature != null && !_persistenceEnabled ? 0 : _blobSmoothing;
         if (sm > 0) {
             blob._tx = lerp(cand.x, blob._tx, sm);
             blob._ty = lerp(cand.y, blob._ty, sm);
@@ -580,6 +677,7 @@ function matchAndUpdateBlobs(candidates, numPoints, blobVarLevel) {
             for (let ci = 0; ci < screenCandidates.length; ci++) {
                 if (usedCands.has(ci)) continue;
                 let cand = screenCandidates[ci];
+                if (blob.feature !== cand.feature) continue;
                 let dx = blob._tx - cand.x;
                 let dy = blob._ty - cand.y;
                 let d2 = dx * dx + dy * dy;
@@ -630,6 +728,7 @@ function matchAndUpdateBlobs(candidates, numPoints, blobVarLevel) {
         if (usedCands.has(ci)) continue;
         let cand = screenCandidates[ci];
         let newBlob = _blobTrack(new PersistentBlob(cand.x, cand.y, cand.c, blobVarLevel, _nextBlobId++));
+        newBlob.feature = cand.feature;
         _persistentBlobs.push(newBlob);
     }
 
@@ -641,8 +740,8 @@ function matchAndUpdateBlobs(candidates, numPoints, blobVarLevel) {
     if (numPoints > 0) _blobCapBase = numPoints;
     let hardCap = Math.max(numPoints, _blobCapBase, 10) * 3;
     if (_persistentBlobs.length > hardCap) {
-        // Hard cap: keep most established blobs (highest age = most stable tracking)
-        _persistentBlobs.sort((a, b) => b.age - a.age);
+        // A dense old frame must not evict a new visible subject.
+        _persistentBlobs.sort((a, b) => Number(a.state === 'lost') - Number(b.state === 'lost') || b.age - a.age);
         _persistentBlobs.length = hardCap;
     }
 
@@ -682,7 +781,7 @@ function updateBlobMotion() {
     for (let b of _persistentBlobs) {
         if (b._tx === undefined) continue;
         const e = easeBlobDisplay(b.posicao, { x: b._tx, y: b._ty }, b._fade,
-            b._fadeTarget === undefined ? 1 : b._fadeTarget, k, BLOB_FADE_IN, BLOB_FADE_OUT);
+            b._fadeTarget === undefined ? 1 : b._fadeTarget, b.feature != null ? 1 : k, BLOB_FADE_IN, BLOB_FADE_OUT);
         b.posicao.x = e.x; b.posicao.y = e.y; b._fade = e.fade;
     }
 }
@@ -691,6 +790,8 @@ function updateBlobMotion() {
 // Persistence off still matches (so boxes follow things); it only disables
 // trails, IDs and velocity read-outs, as before.
 function _emitBlobs(candidates, numPoints, blobVarLevel, gridSize, byIndex) {
+    const controls = globalThis.HODPoints;
+    if (controls) numPoints = controls.limit(numPoints, candidates.length);
     let prev = [];
     if (!byIndex && _persistentBlobs.length && typeof screenToVideoCoords === 'function') {
         // Blobs on screen keep their place first (oldest first); lost ones only
@@ -712,16 +813,73 @@ function _emitBlobs(candidates, numPoints, blobVarLevel, gridSize, byIndex) {
         byIndex: !!byIndex,
         makeColor: rgb => color(rgb[0], rgb[1], rgb[2])
     });
+    if (controls && controls.wander && !byIndex) {
+        // Wander stays in source coordinates. Never offset a finger or facial feature.
+        const amplitude = Math.min(videoEl.width, videoEl.height) * .024 * controls.wander;
+        const phase = videoEl.elt.currentTime * 7;
+        picks = picks.map((p, i) => ({
+            x: Math.max(0, Math.min(videoEl.width - 1, p.x + amplitude * Math.sin(phase + i))),
+            y: Math.max(0, Math.min(videoEl.height - 1, p.y + amplitude * Math.cos(phase + i * 1.8))),
+            c: p.c
+        }));
+    }
     if (_dedupRadius > 0) picks = dedupCandidates(picks, _dedupRadius);
     matchAndUpdateBlobs(picks, picks.length, blobVarLevel);
+    // Keep the same random proportions for the life of a point. Changing
+    // size or modulating variation must also resize existing markers.
+    const size = map(paramValues[4], 0, 100, 0.3, 5);
+    for (const b of trackedPoints) {
+        const variation = blobVarLevel / 100;
+        if (controls && !controls.classic) {
+            const sizePx = Math.min(videoW, videoH) * Math.max(1, paramValues[4]) * .0024;
+            b.width = Math.max(2, sizePx * Math.exp((stableHash01(b.id, 28) * 2 - 1) * variation * 1.1));
+            b.height = Math.max(2, b.width * Math.exp((stableHash01(b.id, 19) * 2 - 1) * variation * .75));
+            continue;
+        }
+        const factor = axis => Math.exp((stableHash01(b.id, axis) * 2 - 1) * variation * 1.7);
+        b.width = Math.max(2, size * 11 * factor(1));
+        b.height = Math.max(2, size * (11 + b.brightness * .3) * factor(2));
+    }
 }
 
 function trackPoints() {
+    updateShapeMode();
+    const source = videoEl?.elt;
+    const time = source?.currentTime || 0;
+    const changed = source !== _trackingSource;
+    if (changed) {
+        _trackingSource?.removeEventListener?.('seeked', noteTrackingSeek);
+        source?.addEventListener?.('seeked', noteTrackingSeek);
+        _trackingSource = source;
+        _bgRefFrame = null;
+        _heatmapCanvas = _heatmapCtx = null;
+        if (maskReady) exitMaskMode();
+    }
+    if (changed || currentMode !== _trackingMode || time < _trackingTime ||
+        _seenSeek !== _trackingSeek || (!videoPlaying && time !== _trackingTime)) {
+        _trackingMode = currentMode;
+        components.clear();
+        if (detailProbe) { detailProbe.scan.reset(); detailProbe.previous = null; }
+        globalThis.HODPoints?.reset();
+        _seenSeek = _trackingSeek;
+        _pauseFreezeSig = _pauseFreezePoints = _lastMotionFrameId = null;
+        prevGridPixels = {}; flickerScores = {};
+        _persistentBlobs = []; trackedPoints = []; _nextBlobId = 1;
+        faceLandmarkCache = smoothedLandmarks = null;
+        _faceLastDetectMs = -Infinity;
+    }
+    _trackingTime = time;
     if (!videoPlaying && videoLoaded && currentMode !== 0) {
         let sig = _pausedTrackingSig();
         if (sig === _pauseFreezeSig && _pauseFreezePoints) {
             trackedPoints = _pauseFreezePoints; // frozen — skip all re-derivation
             return;
+        }
+        // A changed detector or view needs a fresh result, not a blend
+        // with unrelated positions from a previous edit.
+        if (_pauseFreezeSig !== null) {
+            _persistentBlobs = [];
+            _faceLastDetectMs = -Infinity;
         }
         _derivePoints();
         _pauseFreezeSig = sig;
@@ -754,11 +912,73 @@ function _videoFrameId() {
     return Number.isFinite(v.currentTime) ? 't' + v.currentTime : null;
 }
 
+// Reuse the original stable picker, matching, IDs, trails, heatmap and effects.
+// The new detectors produce candidates only. The canvas still draws each box once.
+let detailProbe = null;
+function trackDetails() {
+    const v = videoEl.elt;
+    if (!v || v.readyState < 2 || !v.videoWidth || v.seeking) return;
+    if (!detailProbe) {
+        const canvas = document.createElement('canvas');
+        detailProbe = { canvas, ctx: canvas.getContext('2d', { willReadFrequently: true }), scan: new HODShapes.Scanner() };
+    }
+    const {canvas, ctx, scan} = detailProbe;
+    const k = Math.min(1, 288 / Math.max(v.videoWidth, v.videoHeight));
+    const w = Math.max(1, Math.round(v.videoWidth * k)), h = Math.max(1, Math.round(v.videoHeight * k));
+    if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; scan.reset(); }
+    ctx.drawImage(v, 0, 0, w, h);
+    const rgba = ctx.getImageData(0, 0, w, h).data;
+    const sx = videoEl.width / w, sy = videoEl.height / h;
+    const hands = currentMode === 22;
+    const pts = [];
+    function add(x, y, rgb, key) {
+        if (_roiEnabled && _roiRect && (x < _roiRect.x1 || x > _roiRect.x2 || y < _roiRect.y1 || y > _roiRect.y2)) return;
+        const c = new CandidatePoint(x, y, color(rgb[0], rgb[1], rgb[2]));
+        if (key != null) c.feature = key;
+        pts.push(c);
+    }
+    let grid = 0;
+    if (hands) {
+        for (const p of HODPointPlayer.landmarks('fingers', _handResults, HODPoints.finger)) {
+            const j = (Math.min(h - 1, Math.floor(p.y * h)) * w + Math.min(w - 1, Math.floor(p.x * w))) * 4;
+            add(p.x * videoEl.width, p.y * videoEl.height, rgba.subarray(j, j + 3), p.key);
+        }
+    } else {
+        const mode = currentMode === 20 ? 'texture' : componentModes[currentMode];
+        const found = HODPointPlayer.cells(scan, rgba, w, h, { mode, sensitivity: paramValues[1] });
+        // A cut must not carry IDs, trails or an exposure response across shots.
+        const gray = scan.gray;
+        if (detailProbe.previous?.length === gray.length) {
+            let delta = 0;
+            for (let j = 0; j < gray.length; j += 17) delta += Math.abs(gray[j] - detailProbe.previous[j]);
+            if (delta * 17 > 47 * gray.length) {
+                _persistentBlobs = [];
+                HODPoints.clearTrails();
+                if (mode === 'motion') { scan.background.set(gray); found.points.length = 0; }
+            }
+        } else detailProbe.previous = new Uint8Array(gray.length);
+        detailProbe.previous.set(gray);
+        grid = found.grid * sx;
+        for (const p of found.points) add(p.x * sx, p.y * sy, p.c);
+    }
+    const clustered = !hands && _clusterEnabled && pts.length;
+    const candidates = clustered ? dbscanCluster(pts, _clusterEps, _clusterMinPts) : pts;
+    const q = Math.floor(paramValues[0]);
+    const requested = q <= 10 ? q : Math.floor(11 + (q - 11) * (candidates.length - 11) / 89);
+    _emitBlobs(candidates, Math.max(0, Math.min(requested, candidates.length)), paramValues[6], clustered ? 0 : grid, hands);
+    if (hands) trackedPoints = trackedPoints.filter(p => p.state !== 'lost');
+}
+
 function _derivePoints() {
     trackedPoints = [];
-    // Paused video still derives here (once per param change via the freeze wrapper
-    // above) — the usePauseCache branch below reuses cached candidates to skip loadPixels.
-    if (currentMode === 0 || !videoLoaded) return;
+    // trackPoints skips this work entirely on an unchanged paused frame.
+    if (currentMode === 0 || currentMode === 23 || !videoLoaded) return;
+
+    if (shapeActive) { trackComponents(); return; }
+    if ((currentMode >= 20 && currentMode <= 22) || (currentMode === 3 && globalThis.HODPoints && !HODPoints.classic)) {
+        trackDetails();
+        return;
+    }
 
     // FACE LANDMARK modes (EYES=15, LIPS=16, FACE=17) — uses MediaPipe landmarks but needs pixel data for color sampling
     if (currentMode >= 15 && currentMode <= 17) {
@@ -792,7 +1012,7 @@ function _derivePoints() {
         // time instead: at most one detection per FACE_MIN_DETECT_MS.
         faceDetectFrame++;
         const _faceNow = performance.now();
-        if (_faceNow - _faceLastDetectMs >= FACE_MIN_DETECT_MS || !faceLandmarkCache) {
+        if (_faceNow - _faceLastDetectMs >= FACE_MIN_DETECT_MS) {
             faceDetectFrame = 0;
             _faceLastDetectMs = _faceNow;
             try {
@@ -832,6 +1052,10 @@ function _derivePoints() {
                         );
                     }
                     faceLandmarkCache = smoothedLandmarks;
+                } else {
+                    // A successful empty detection is a real absence, not a dropped frame.
+                    faceLandmarkCache = smoothedLandmarks = null;
+                    _persistentBlobs = [];
                 }
             } catch (e) {
                 if (!window._faceDetectErrors) window._faceDetectErrors = 0;
@@ -855,6 +1079,25 @@ function _derivePoints() {
         if (currentMode === 15) indices = FACE_EYES_INDICES;
         else if (currentMode === 16) indices = FACE_LIPS_INDICES;
         // mode 17 (FACE) uses all landmarks — indices stays null
+
+        // On the new looks, place the first boxes directly on useful features,
+        // not between a pair of randomly selected face vertices.
+        if (globalThis.HODPoints && !HODPoints.classic) {
+            const mode = currentMode === 15 ? 'eyes' : currentMode === 16 ? 'lips' : 'face';
+            const pixels = window._mpFaceCtx.getImageData(0, 0, w, h).data;
+            const candidates = [];
+            for (const p of HODPointPlayer.landmarks(mode, faceLandmarkCache)) {
+                const x = Math.min(w - 1, Math.floor(p.x * w)), y = Math.min(h - 1, Math.floor(p.y * h));
+                if (_roiEnabled && _roiRect && (x < _roiRect.x1 || x > _roiRect.x2 || y < _roiRect.y1 || y > _roiRect.y2)) continue;
+                const j = (x + y * w) * 4;
+                const c = new CandidatePoint(x, y, color(pixels[j], pixels[j + 1], pixels[j + 2]));
+                c.feature = p.key;
+                candidates.push(c);
+            }
+            _emitBlobs(candidates, candidates.length, paramValues[6], 0, true);
+            trackedPoints = trackedPoints.filter(p => p.state !== 'lost');
+            return;
+        }
 
         // Get pixel data from offscreen canvas for color sampling (avoids p5 loadPixels)
         const _facePixelData = window._mpFaceCtx.getImageData(0, 0, w, h).data;
@@ -991,28 +1234,14 @@ function _derivePoints() {
         return;
     }
 
-    // Pixel-based tracking modes (1-13) need pixel data
-    // 4B: Skip loadPixels for paused video — reuse cached candidates (except temporal modes 3, 12)
-    let usePauseCache = !videoPlaying && _cachedCandidates && currentMode !== 3 && currentMode !== 12;
-
+    // Pixel modes. Only a temporal detector needs a second frame of samples.
+    videoEl.loadPixels();
+    if (videoEl.pixels.length === 0) return;
     let candidates = [];
-    let spectrum, w, h, gridSize, newGridPixels;
-
-    if (usePauseCache) {
-        candidates = _cachedCandidates;
-    } else {
-        videoEl.loadPixels();
-        if (videoEl.pixels.length === 0) return;
-    }
-
-    spectrum = map(paramValues[1], 0, 100, 0, 70);
-    w = videoEl.width; h = videoEl.height;
-    gridSize = adaptiveGridSize(w);
-    newGridPixels = {};
-
-    if (usePauseCache) {
-        // Skip grid scan — go straight to output
-    } else {
+    const spectrum = map(paramValues[1], 0, 100, 0, 70);
+    const w = videoEl.width, h = videoEl.height;
+    const gridSize = adaptiveGridSize(w);
+    const newGridPixels = {};
 
     for (let y = 0; y < h; y += gridSize) {
         for (let x = 0; x < w; x += gridSize) {
@@ -1131,16 +1360,9 @@ function _derivePoints() {
 
             if (validColor) candidates.push(new CandidatePoint(x, y, c));
 
-            // Always store current pixels for motion/flicker modes
-            if (currentMode !== 3 && currentMode !== 12) {
-                let key = x + ',' + y;
-                newGridPixels[key] = { r: r, g: g, b: b };
-            }
         }
     }
-    } // end if (!usePauseCache) grid scan
     prevGridPixels = newGridPixels;
-    _cachedCandidates = candidates.slice(); // 4B: cache for paused reuse
     let clustered = _clusterEnabled && candidates.length > 0;
     if (clustered) candidates = dbscanCluster(candidates, _clusterEps, _clusterMinPts);
     let quantityLevel = paramValues[0];
@@ -1217,7 +1439,36 @@ function drawLines() {
     noFill();
     if (lineDashed) drawingContext.setLineDash([8, 4]);
 
-    if (connectionMode === 'hub') {
+    const turn = globalThis.HODPoints?.turn || 0;
+    if (turn || connectionMode === 'near') {
+        const points = trackedPoints.filter(p => p.state !== 'lost').slice(0, 160);
+        const link = (p, q) => {
+            stroke(lr, lg, lb, opacity * Math.min(_blobFade(p), _blobFade(q)));
+            line(p.posicao.x, p.posicao.y, q.posicao.x, q.posicao.y);
+        };
+        if (turn) {
+            points.sort((p, q) => stableHash01(p.id, turn) - stableHash01(q.id, turn));
+            for (let i = 1; i < points.length; i++) link(points[i - 1], points[i]);
+        } else {
+            const near = new Map();
+            for (const p of points) {
+                let best = Infinity, target;
+                for (const q of points) if (q !== p) {
+                    const d = (p.posicao.x - q.posicao.x) ** 2 + (p.posicao.y - q.posicao.y) ** 2;
+                    if (d < best) { best = d; target = q; }
+                }
+                if (target && near.get(target) !== p) link(p, target);
+                near.set(p, target);
+            }
+        }
+    } else if (connectionMode === 'mesh' && window.HODShapes) {
+        const points = trackedPoints.filter(p => p.state !== 'lost').slice(0, 160);
+        const xy = points.map(p => [p.posicao.x, p.posicao.y]);
+        HODShapes.edges(xy, (a, b) => {
+            stroke(lr, lg, lb, opacity * Math.min(_blobFade(points[a]), _blobFade(points[b])));
+            line(xy[a][0], xy[a][1], xy[b][0], xy[b][1]);
+        });
+    } else if (connectionMode === 'hub') {
         // All lines route through canvas center
         let cx = width / 2, cy = height / 2;
         for (let p of trackedPoints) {
@@ -1290,6 +1541,69 @@ function drawPointInfo(p) {
     _drawPointInfoBody(p);
 }
 
+// Draw labels on the composition so the preview, projector and capture agree.
+// Sizes use a 720-pixel short edge. A larger export preserves their proportions.
+const blobTagBounds = [];
+function drawBlobTag(ctx, info, settings, x, y) {
+    const unit = Math.max(1, Math.min(videoW, videoH)) / 720;
+    const size = (settings?.size || 18) * unit;
+    const lines = [
+        [info.brand?.toUpperCase(), .72, 600],
+        [info.name, 1, 600],
+        [[info.material, info.size].filter(Boolean).join(' · '), .72, 400],
+        [info.price, .8, 600]
+    ].filter(([value]) => value?.trim());
+    if (!lines.length) return y;
+    const left = Math.max(0, videoX), right = Math.min(width, videoX + videoW);
+    const top = Math.max(0, videoY), bottom = Math.min(height, videoY + videoH);
+    const pad = Math.max(2, size * .22);
+    const available = Math.max(1, right - left - 2 * pad);
+    const font = line => line[2] + ' ' + (size * line[1]) + 'px Inter, sans-serif';
+    ctx.save();
+    try {
+        ctx.textAlign = 'left';
+        ctx.textBaseline = 'middle';
+        let w = 0, h = 0;
+        for (const line of lines) {
+            ctx.font = font(line);
+            w = Math.max(w, Math.min(available, ctx.measureText(line[0]).width));
+            h += size * line[1] * 1.2;
+        }
+        x = Math.max(left + pad, Math.min(right - pad - w, x));
+        y = Math.max(top + pad, Math.min(bottom - pad - h, y - size * .7));
+        // Try the other sides of a nearby point before printing over an existing
+        // label. If the frame is full, preserve every label at its original size.
+        const gap = 2 * pad + 2 * unit;
+        const options = [[x, y], [x - w - gap, y], [x, y - h - gap], [x, y + h + gap],
+            [x - w - gap, y - h - gap], [x - w - gap, y + h + gap]];
+        for (const [tx, ty] of options) {
+            if (tx < left + pad || tx + w > right - pad || ty < top + pad || ty + h > bottom - pad) continue;
+            if (blobTagBounds.some(r => tx < r.x + r.w + gap && tx + w + gap > r.x &&
+                ty < r.y + r.h + gap && ty + h + gap > r.y)) continue;
+            x = tx;
+            y = ty;
+            break;
+        }
+        blobTagBounds.push({ x, y, w, h });
+        if (settings?.background) {
+            ctx.fillStyle = 'rgba(9, 8, 12, .82)';
+            ctx.fillRect(x - pad, y - pad, w + 2 * pad, h + 2 * pad);
+        } else {
+            ctx.shadowColor = 'rgba(0, 0, 0, .85)';
+            ctx.shadowBlur = Math.max(1, size * .14);
+            ctx.shadowOffsetY = unit;
+        }
+        ctx.fillStyle = '#fff';
+        for (const line of lines) {
+            ctx.font = font(line);
+            const step = size * line[1] * 1.2;
+            ctx.fillText(line[0], x, y + step / 2, available);
+            y += step;
+        }
+        return y + pad + 10;
+    } finally { ctx.restore(); }
+}
+
 function _drawPointInfoBody(p) {
 
     let colorSquareSize = 24;
@@ -1332,19 +1646,7 @@ function _drawPointInfoBody(p) {
             curY += 14;
         }
         else if (vizMode === 8) { // TAG
-            push();
-            textSize(8); textStyle(BOLD); fill(255, 200);
-            if (productInfo.brand) { text(productInfo.brand.toUpperCase(), offsetX, curY); curY += 11; }
-            textStyle(NORMAL); textSize(10);
-            if (productInfo.name) { text(productInfo.name, offsetX, curY); curY += 12; }
-            textSize(8); fill(200, 160);
-            let tagDetails = [productInfo.material, productInfo.size].filter(Boolean).join(' \u00B7 ');
-            if (tagDetails) { text(tagDetails, offsetX, curY); curY += 11; }
-            fill(255, 220); textStyle(BOLD);
-            if (productInfo.price) { text(productInfo.price, offsetX, curY); curY += 11; }
-            textStyle(NORMAL);
-            pop();
-            curY += 4;
+            curY = drawBlobTag(drawingContext, productInfo, globalThis.HODPoints?.tag, offsetX, curY);
         }
         else if (vizMode === 14) { // ID (persistent blob ID)
             if (_persistenceEnabled && p.id !== undefined) {
@@ -1417,6 +1719,13 @@ function _drawBlobStyleBody(p, w, h, tbc, alpha, weight) {
         case 'email':    break; // A single email is drawn after the blob loop.
         case 'none':     break; // no border drawn
         case 'lframe':   _drawLFrame(px, py, w, h, r, g, b, a, wt); break;
+        case 'crossed':
+            stroke(r, g, b, a); strokeWeight(wt); noFill(); rectMode(CENTER);
+            rect(px, py, w, h);
+            strokeWeight(wt * .72);
+            line(px - w / 2, py - h / 2, px + w / 2, py + h / 2);
+            line(px - w / 2, py + h / 2, px + w / 2, py - h / 2);
+            break;
         case 'xframe':   _drawXFrame(px, py, w, h, r, g, b, a, wt); break;
         case 'scope':    _drawScope(px, py, w, h, r, g, b, a, wt); break;
         case 'win2k':    _drawWin2K(px, py, w, h, r, g, b, a, wt, p); break;

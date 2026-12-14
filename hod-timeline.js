@@ -234,6 +234,7 @@ function clampScroll() {
 }
 
 function refreshTimeline() {
+    window.HODStrip?.refresh();
     renderTimelineRuler();
     renderTimelineWaveform();
     renderTimelineSegments();
@@ -322,7 +323,7 @@ function addTimelineSegmentAt(effectName, startTime) {
         endTime: endTime,
         fadeIn: TL_DEFAULT_FADE,
         fadeOut: TL_DEFAULT_FADE,
-        params: captureEffectParams(effectName),
+        params: { ...captureEffectParams(effectName), ...globalThis.HODLooks?.sample(effectName) },
         lane: 0,
         color: FX_CAT_COLORS[FX_CATEGORIES[effectName]] || '#888'
     };
@@ -379,6 +380,7 @@ function updateTimelinePlayhead() {
     }
     let pct = timeToPercent(currentTime);
     ui.tlPlayhead.style.left = Math.max(0, Math.min(100, pct)) + '%';
+    window.HODStrip?.stamp(currentTime);
     ui.tlTime.textContent = formatTime(currentTime) + ' / ' + formatTime(tlDur);
 
     // Update ruler playhead indicator (throttled to ~15fps)
@@ -471,13 +473,13 @@ function getAudioTimeForVideo(videoTime) {
 
 function showTimeline() {
     ui.tlContainer.classList.remove('hidden');
-    // Cache height for draw loop (avoids per-frame reflow from offsetHeight)
-    requestAnimationFrame(() => {
-        window._cachedTimelineHeight = ui.tlContainer ? ui.tlContainer.offsetHeight : 0;
-    });
+    document.getElementById('studio-timeline')?.setAttribute('aria-expanded', 'true');
+    requestAnimationFrame(refreshTimeline);
 }
 function hideTimeline() {
+    window.HODStrip?.release();
     ui.tlContainer.classList.add('hidden');
+    document.getElementById('studio-timeline')?.setAttribute('aria-expanded', 'false');
     window._cachedTimelineHeight = 0;
 }
 
@@ -506,50 +508,33 @@ function renderTimelineRuler() {
     let vr = getVisibleTimeRange();
     if (vr.duration <= 0) return;
 
-    // Adaptive tick interval — finer at high zoom
-    let majorInterval;
-    if (vr.duration < 1.5) majorInterval = 0.25;
-    else if (vr.duration < 3) majorInterval = 0.5;
-    else if (vr.duration < 5) majorInterval = 1;
-    else if (vr.duration < 15) majorInterval = 2;
-    else if (vr.duration < 30) majorInterval = 5;
-    else if (vr.duration < 120) majorInterval = 10;
-    else majorInterval = 30;
-    let minorInterval = majorInterval / 5;
-
-    ctx.strokeStyle = 'rgba(255,255,255,0.2)';
-    ctx.fillStyle = 'rgba(255,255,255,0.5)';
-    ctx.font = '9px Roboto Mono, monospace';
-    ctx.textAlign = 'center';
-
-    let firstTick = Math.floor(vr.start / minorInterval) * minorInterval;
-    for (let t = firstTick; t <= vr.end; t += minorInterval) {
-        let x = ((t - vr.start) / vr.duration) * rect.width;
-        let isMajor = Math.abs(t % majorInterval) < 0.01 || Math.abs(t % majorInterval - majorInterval) < 0.01;
-        ctx.beginPath();
-        ctx.moveTo(x, isMajor ? 4 : rulerH - 6);
-        ctx.lineTo(x, rulerH);
-        ctx.lineWidth = isMajor ? 1 : 0.5;
-        ctx.stroke();
-        if (isMajor && t >= 0) {
-            ctx.fillText(formatTime(t), x, rulerH - 8);
-        }
+    const minSpacing = vr.duration * 82 / Math.max(1, rect.width);
+    const major = [.05, .1, .25, .5, 1, 2, 5, 10, 15, 30, 60, 120, 300, 600, 1800, 3600].find(n => n >= minSpacing) || Math.ceil(minSpacing);
+    const tick = major / 5;
+    ctx.font = '10px "Roboto Mono", monospace';
+    ctx.textAlign = 'left';
+    for (let i = Math.ceil(vr.start / tick); i <= Math.floor(vr.end / tick); i++) {
+        const t = i * tick;
+        const x = Math.round((t - vr.start) * rect.width / vr.duration);
+        const strong = i % 5 === 0;
+        ctx.fillStyle = strong ? '#66616c' : '#403d47';
+        ctx.fillRect(x, rulerH - (strong ? 9 : 4), 1, strong ? 9 : 4);
+        if (!strong || t < 0) continue;
+        const label = formatTime(Math.floor(t)) + (major < 1 ? (t % 1).toFixed(2).slice(1) : '');
+        if (x + ctx.measureText(label).width + 5 >= rect.width) continue;
+        ctx.fillStyle = '#b1adb8';
+        ctx.fillText(label, x + 4, rulerH - 8);
     }
 
-    // Draw playhead indicator on ruler
-    let currentTime;
-    if (tlRulerMode === 'audio' && audioElement && audioLoaded) {
-        currentTime = audioElement.currentTime;
-    } else {
-        currentTime = videoEl ? videoEl.time() : 0;
-    }
-    let phX = ((currentTime - vr.start) / vr.duration) * rect.width;
+    const phX = ((getTimelineCurrentTime() - vr.start) / vr.duration) * rect.width;
     if (phX >= 0 && phX <= rect.width) {
-        ctx.fillStyle = '#fff';
+        ctx.fillStyle = '#ffb4ca';
         ctx.beginPath();
-        ctx.moveTo(phX - 4, rulerH);
-        ctx.lineTo(phX + 4, rulerH);
-        ctx.lineTo(phX, rulerH - 5);
+        ctx.moveTo(phX - 5, rulerH - 11);
+        ctx.lineTo(phX + 5, rulerH - 11);
+        ctx.lineTo(phX + 5, rulerH - 5);
+        ctx.lineTo(phX, rulerH);
+        ctx.lineTo(phX - 5, rulerH - 5);
         ctx.closePath();
         ctx.fill();
     }
@@ -671,13 +656,15 @@ function renderTimelineWaveform() {
     let canvas = ui.tlWaveformCanvas;
     let container = ui.tlTrackInner || ui.tlTrack;
     document.getElementById('tl-empty-hint')?.classList.toggle('has-sound', !!(tlWaveform && tlWaveform.length));
+    const quiet = document.getElementById('tl-silence');
+    if (quiet) quiet.hidden = !!tlWaveform?.length;
     if (!canvas || !tlWaveform || tlWaveform.length === 0) {
         if (canvas) canvas.getContext('2d').clearRect(0, 0, canvas.width, canvas.height);   // a silent video clears the last one
         if (_cachedBeatMarkers.length) { _cachedBeatMarkers.forEach(el => el.remove()); _cachedBeatMarkers = []; _cachedBeatKey = ''; }
         _tlWaveKey = '';
         return;
     }
-    let rect = container.getBoundingClientRect();
+    const rect = { width: container.clientWidth, height: canvas.clientHeight || 38 };
     let vrKey = getVisibleTimeRange();
     let waveKey = [rect.width, rect.height, window.devicePixelRatio || 1, tlBandView, audioOffset,
         vrKey.start.toFixed(4), vrKey.duration.toFixed(4), tlWaveform.length, tlBeats.length].join('|');
@@ -687,7 +674,6 @@ function renderTimelineWaveform() {
     canvas.width = rect.width * (window.devicePixelRatio || 1);
     canvas.height = rect.height * (window.devicePixelRatio || 1);
     canvas.style.width = rect.width + 'px';
-    canvas.style.height = rect.height + 'px';
     let ctx = canvas.getContext('2d');
     let w = canvas.width, h = canvas.height;
     ctx.clearRect(0, 0, w, h);
@@ -696,28 +682,19 @@ function renderTimelineWaveform() {
     let vr = getVisibleTimeRange();
     if (vr.duration <= 0) return;
 
-    let colors = {
-        full: 'rgba(200, 200, 200, 0.55)',
-        kick: 'rgba(231, 76, 60, 0.65)',
-        vocal: 'rgba(108, 92, 231, 0.6)',
-        hats: 'rgba(46, 204, 113, 0.55)'
-    };
-    let bandKey = tlBandView === 'kick' ? 'bass' : tlBandView === 'vocal' ? 'mid' : tlBandView === 'hats' ? 'high' : 'full';
-    let color = colors[tlBandView] || colors.full;
-
-    ctx.fillStyle = color;
-    let barCount = Math.min(w, tlWaveform.length);
-    let barW = w / barCount;
-    for (let i = 0; i < barCount; i++) {
-        let tlTime = vr.start + (i / barCount) * vr.duration;
-        let audioTime = tlTime - audioOffset;
+    const colors = { full: '#e6a6ba', kick: '#ffae83', vocal: '#c1a5f1', hats: '#91d6c4' };
+    const band = ({ kick: 'bass', vocal: 'mid', hats: 'high' })[tlBandView] || 'full';
+    const count = Math.ceil(rect.width / 3);
+    const step = w / count;
+    if (audioDur <= 0) return;
+    ctx.fillStyle = colors[tlBandView] || colors.full;
+    for (let i = 0; i < count; i++) {
+        const audioTime = vr.start + (i + .5) / count * vr.duration - audioOffset;
         if (audioTime < 0 || audioTime > audioDur) continue;
-        let idx = Math.floor(audioTime / audioDur * tlWaveform.length);
-        idx = Math.max(0, Math.min(idx, tlWaveform.length - 1));
-        let val = tlWaveform[idx][bandKey];
-        val = Math.sqrt(val);
-        let barH = val * h * 0.92;
-        ctx.fillRect(i * barW, h - barH, Math.max(barW, 1), barH);
+        const index = Math.round(audioTime / audioDur * (tlWaveform.length - 1));
+        const val = Math.max(0, Math.min(1, tlWaveform[index][band]));
+        const barH = Math.max(h / 28, val * h * .92);
+        ctx.fillRect(Math.round(i * step), (h - barH) / 2, Math.max(1, Math.round(step * .63)), barH);
     }
 
     // Draw beat markers (zoom-aware)
@@ -1196,15 +1173,10 @@ function assignLanes() {
 }
 
 function segLabel(seg) {
-    if (seg.type === 'blob') {
-        let p = seg.params;
-        let modeName = (seg.modeValue !== undefined && MODE_NAMES[seg.modeValue]) ? MODE_NAMES[seg.modeValue] : '';
-        return 'BLOB' + (modeName ? ' [' + modeName + ']' : '') + ' Q:' + Math.round(p[0]) + ' S:' + Math.round(p[4]) + ' R:' + Math.round(p[5]) + ' ' + formatTime(seg.startTime) + '-' + formatTime(seg.endTime);
-    }
-    if (seg.type === 'mode') {
-        return (MODE_NAMES[seg.modeValue] || 'MODE') + ' ' + formatTime(seg.startTime) + '-' + formatTime(seg.endTime);
-    }
-    return seg.effect.toUpperCase() + ' ' + formatTime(seg.startTime) + '-' + formatTime(seg.endTime);
+    const duration = (seg.endTime - seg.startTime).toFixed(2).replace(/\.?0+$/, '') + 's';
+    const name = seg.type === 'blob' || seg.type === 'mode' ? MODE_NAMES[seg.modeValue] || 'Tracking' :
+        FX_UI_CONFIG[seg.effect]?.label || seg.effect;
+    return name + '  ·  ' + duration;
 }
 
 function syncSelectedSegment() {
@@ -1307,6 +1279,7 @@ function renderTimelineSegments(force) {
         el.style.top = (seg.lane * lanePitch + 2) + 'px';
         el.style.background = seg.color;
         el.textContent = segLabel(seg);
+        el.title = el.textContent + ' · Drag to move. Drag either end to trim.';
         if (selectedSegments.has(seg.id)) el.classList.add('selected');
 
         // Left/right resize handles
@@ -1568,52 +1541,41 @@ function applyTimelineEffects() {
         }
     }
 
-    // Apply FX effect segments with envelope lerp
-    if (fxSegs.length === 0) return;
-    const catOrder = ['color', 'distortion', 'pattern', 'overlay'];
-    fxSegs.sort((a, b) => catOrder.indexOf(FX_CATEGORIES[a.effect]) - catOrder.indexOf(FX_CATEGORIES[b.effect]));
-    const drawOnly = new Set(['grid', 'scanlines', 'vignette']);
+    if (typeof trackingBypassed !== 'undefined' && trackingBypassed) currentMode = 0;
+    if (!fxSegs.length || !masterFxEnabled || globalThis.HODLooks?.active) return;
+    const order = ['color', 'distortion', 'pattern', 'overlay'];
+    fxSegs.sort((a, b) => order.indexOf(FX_CATEGORIES[a.effect]) - order.indexOf(FX_CATEGORIES[b.effect]));
 
-    // Batch pixel-based effects into a single loadPixels/updatePixels cycle
-    let pixelsLoaded = false;
-    let needsPixelUpdate = false;
-    for (let seg of fxSegs) {
-        let saved = captureEffectParams(seg.effect);
-        let env = segEnvelope(seg, currentTime);
-        // Build interpolated params: lerp from current toward segment values
-        let lerpedParams = {};
-        let fxMap = FX_PARAM_MAP[seg.effect];
-        if (fxMap) {
-            for (let p of fxMap) {
-                let tgt = seg.params[p.v];
-                let cur = saved[p.v];
-                if (tgt !== undefined && typeof tgt === 'number' && typeof cur === 'number') {
-                    lerpedParams[p.v] = lerpParam(cur, tgt, env);
-                } else {
-                    lerpedParams[p.v] = (env > 0.5 && tgt !== undefined) ? tgt : cur;
-                }
-            }
-        }
-        restoreEffectParams(seg.effect, lerpedParams);
-        // Skip CPU function for effects handled by GPU shader pipeline
-        let isGPU = typeof SHADER_EFFECT_REGISTRY !== 'undefined' && SHADER_EFFECT_REGISTRY[seg.effect] &&
-                     !(typeof gpuSkips === 'function' && gpuSkips(seg.effect)) &&
-                     typeof shaderFX !== 'undefined' && shaderFX.ready && shaderFX.enabled;
-        if (!isGPU) {
-            let fn = EFFECT_FN_MAP[seg.effect];
-            if (fn) {
-                if (!drawOnly.has(seg.effect)) {
-                    if (!pixelsLoaded) { loadPixels(); pixelsLoaded = true; }
-                    needsPixelUpdate = true;
-                } else if (needsPixelUpdate) {
-                    updatePixels(); needsPixelUpdate = false;
-                }
-                fn();
-            }
-        }
-        restoreEffectParams(seg.effect, saved);
+    // Apply segment values for this pass only. A second segment targeting
+    // the same effect must not overwrite the parameters of the first pass.
+    const saved = new Map();
+    function restore() {
+        for (const [name, params] of saved) restoreEffectParams(name, params);
+        saved.clear();
     }
-    if (needsPixelUpdate) updatePixels();
+    try {
+        for (const seg of fxSegs) {
+            const name = seg.effect;
+            if (!Object.hasOwn(EFFECT_FN_MAP, name)) continue;
+            if (saved.has(name)) {
+                HODPatch.renderChain([...saved.keys()]);
+                restore();
+            }
+            const baseline = captureEffectParams(name);
+            saved.set(name, baseline);
+            const env = segEnvelope(seg, currentTime);
+            for (const p of FX_PARAM_MAP[name] || []) {
+                const target = seg.params?.[p.v];
+                if (target === undefined) continue;
+                const value = baseline[p.v];
+                if (typeof value === 'number' && typeof target === 'number') p.s(lerpParam(value, target, env));
+                else if (env > .5) p.s(target);
+            }
+        }
+        HODPatch.renderChain([...saved.keys()]);
+    } finally {
+        restore();
+    }
 }
 
 // ── Beat-Synced Blob Generator ──────────────────
@@ -1902,6 +1864,7 @@ function setupTimelineUIListeners() {
     if (tlAddBtn) {
         tlAddBtn.addEventListener('click', () => {
             if (typeof switchSection === 'function') switchSection('create');
+            document.querySelector('#fx-view-switcher [data-view="effects"]')?.click();
         });
     }
     const tlSyncBtn = document.getElementById('tl-sync-beats-btn');
@@ -2202,7 +2165,7 @@ function setupTimelineSnapToggle() {
     btn.type = 'button';
     btn.id = 'tl-btn-snap';
     btn.className = 'tl-band-btn';
-    btn.textContent = 'SNAP';
+    btn.textContent = 'Snap';
     btn.title = 'Snap clips to beats while dragging. Hold Alt (Option) while dragging to place freely.';
     btn.addEventListener('click', () => setTimelineSnap(!tlSnapEnabled));
     wrap.appendChild(btn);

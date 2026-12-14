@@ -316,15 +316,6 @@ body { background: #000000; }
 #canvas-empty-state .empty-step { color: #c4c9cf; }
 #canvas-empty-state .empty-title { color: #edf1f4; }
 #canvas-empty-state .empty-tip { opacity: 0.8; }
-.onboarding-overlay { background: rgba(0, 0, 0, 0.96); }
-.onboarding-hero h1 { font-family: 'Playfair Display', Palatino, 'Book Antiqua', serif; font-style: normal; text-transform: none; letter-spacing: -1px; font-weight: 400; }
-.onboarding-card { background: #101116; border-color: #393d46; border-radius: 12px; }
-.onboarding-card.is-active { border-color: #d39aa8; box-shadow: none; animation: none; }
-.onboarding-card.is-complete { background: #161b18; border-color: #53665b; }
-.onboarding-card.is-locked { opacity: 0.6; }
-.onboarding-controls .ob-btn { border-radius: 6px; background: #24262e; border-color: #555b66; }
-.onboarding-launch { border-radius: 6px; background: #edf1f4; color: #07080b; box-shadow: none; }
-
 @media (min-width: 901px) {
     .panel { top: calc(var(--topbar-h) + 16px); max-height: calc(100dvh - var(--topbar-h) - 32px); }
     #left-panel { left: 16px; }

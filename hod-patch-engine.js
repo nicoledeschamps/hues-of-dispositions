@@ -50,8 +50,14 @@ const HODPatch = (() => {
     }
     function render() {
         if (!enabled || !masterFxEnabled) return;
-        if (!shaderFX.ready && !shaderFX.gl && p5Canvas) initShaderFX();
-        const chain = M.order(graph).filter(id => activeEffects.has(id) && !hiddenEffects.has(id));
+        renderChain(M.order(graph).filter(id => activeEffects.has(id) && !hiddenEffects.has(id)));
+    }
+
+    // Run a transient list without changing the user's graph or enabled
+    // effects. Timeline uses the same CPU/GPU order and isolation as Patch.
+    function renderChain(chain) {
+        if (!chain.length) return;
+        if (!shaderFX.ready && !shaderFX.glCanvas && p5Canvas) initShaderFX();
         const gpuReady = shaderFX.ready && shaderFX.enabled;
         const previousChain = shaderFX.effectChain, previousActive = shaderFX.activeEffects;
         try {
@@ -73,12 +79,21 @@ const HODPatch = (() => {
             }
         } finally { shaderFX.effectChain = previousChain; shaderFX.activeEffects = previousActive; }
     }
+    // Store the last edit, never the instantaneous value of a beat or a pinch.
+    function baseValue(id, index) {
+        const audio = fxAudioSync[id];
+        const hands = typeof fxHandsSync !== 'undefined' && fxHandsSync[id];
+        for (const cfg of [audio, hands]) {
+            if (cfg?.enabled && cfg.paramIndex === index && cfg._baseValue != null) return cfg._baseValue;
+        }
+        return FX_PARAM_MAP[id][index].g();
+    }
     function snapshot() {
         sync(true);
         const params = {}, audio = {};
         for (const n of graph.nodes.filter(n => n.kind === 'effect')) {
             const cfg = fxAudioSync[n.id];
-            params[n.id] = (FX_PARAM_MAP[n.id] || []).map((p, i) => cfg?.enabled && cfg.paramIndex === i && cfg._baseValue != null ? cfg._baseValue : p.g());
+            params[n.id] = (FX_PARAM_MAP[n.id] || []).map((p, i) => baseValue(n.id, i));
             if (cfg?.enabled) audio[n.id] = { band: cfg.band, paramIndex: cfg.paramIndex, sensitivity: cfg.sensitivity, threshold: cfg.threshold, release: cfg.release };
         }
         return { ...M.clone(graph), params, audio, active: enabled };   // active: whether Patch's order was in charge
@@ -94,17 +109,8 @@ const HODPatch = (() => {
         return FX_PARAM_MAP[id]?.find(p => p.v === assignment?.[1])?.g();
     }
     function syncControls(id) {
+        // The shared control path also accounts for tenths on gamma and speed.
         syncFxControlsForEffect(id);
-        for (const control of FX_UI_CONFIG[id]?.controls || []) {
-            const value = controlValue(id, control);
-            if (value === undefined) continue;
-            const input = document.getElementById(control.sid || control.cid || control.tid);
-            if (input && control.type !== 'selector') {
-                input.value = value; if (control.type === 'toggle') input.checked = !!value;
-                const number = document.getElementById(control.vid || control.hid);
-                if (number) number.value = value;
-            }
-        }
     }
     function restore(value) {
         if (Array.isArray(value?.params?.particlesphere) && typeof upgradeParticleParams === 'function') {
@@ -118,7 +124,10 @@ const HODPatch = (() => {
             if (values && (!Array.isArray(values) || values.length !== (FX_PARAM_MAP[n.id] || []).length || values.some((v, i) => typeof v !== typeof FX_PARAM_MAP[n.id][i].g() || (typeof v === 'number' && (!Number.isFinite(v) || Math.abs(v) > 100000)) || (typeof v === 'string' && v.length > 100)))) throw Error('Invalid effect parameters.');
             values?.forEach((v,i) => {
                 const control = parameterControl(n.id, FX_PARAM_MAP[n.id][i].v);
-                if (control?.type === 'slider' && (v < control.min || v > control.max)) throw Error('Effect parameter is outside its range.');
+                if (control?.type === 'slider') {
+                    const raw = v * (control.scale || 1);
+                    if (raw < control.min || raw > control.max) throw Error('Effect parameter is outside its range.');
+                }
                 if (control?.type === 'selector' && !control.opts.some(o => o.v === v)) throw Error('Invalid effect option.');
                 if (control?.type === 'color' && !/^#[0-9a-f]{6}$/i.test(v)) throw Error('Invalid effect colour.');
             });
@@ -137,6 +146,6 @@ const HODPatch = (() => {
         graph = next; enabled = value.active !== false; revision++; refresh(); _saveFxAudioSync(); save();
     }
     function save() { try { localStorage.setItem('hod-patch-v1', JSON.stringify(snapshot())); } catch (_) { /* Export remains available when browser storage is full. */ } }
-    return { activate, deactivate, preview, isActive: () => enabled, render, sync, graph: () => graph, revision: () => revision, controlValue, catalog, label, add, remove, bypass, audio, disconnectAudio, setGraph, snapshot, restore, save };
+    return { activate, deactivate, preview, isActive: () => enabled, render, renderChain, sync, graph: () => graph, revision: () => revision, baseValue, controlValue, catalog, label, add, remove, bypass, audio, disconnectAudio, setGraph, snapshot, restore, save };
 })();
 window.HODPatch = HODPatch;

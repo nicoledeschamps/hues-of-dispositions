@@ -30,3 +30,8 @@ desktop/test-results/
 desktop/vendor/
 desktop/native/bin/
 desktop/native/Frameworks/
+
+# Demo clips the studio editor ships with (already public on the site)
+!hues-loop.mp4
+!hues-inset.mp4
+!hues-hands.mp4

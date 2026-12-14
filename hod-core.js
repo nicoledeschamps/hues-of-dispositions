@@ -33,9 +33,10 @@ const _MAX_PARTICLES = 500;
 let trackBoxColor = '#969696'; // default gray tracking box color
 let trackBoxWeight = 1.2;      // box stroke weight
 let currentMode = 0;      // start with tracking OFF — user enables explicitly
+let trackingBypassed = false;  // Only an explicit Off silences scheduled tracking as well.
 let _userMode = 0;        // user's UI-selected mode (survives timeline overrides)
 let _userCustomHue = 195; // user's UI-selected custom hue
-let _trackingLastMode = 5; // restore Color Detect when toggling detection back on
+let _trackingLastMode = 20; // texture works on a new camera without first sampling a color
 let _colorDetectPreset = 'custom';
 let currentParam = 0;
 
@@ -63,6 +64,7 @@ let _videoLoadGen = 0;
 let trackedPoints = [];
 let lastX = 0;
 let lastTrackTime = 0;
+let lastBlobHandSample = -1;
 let prevGridPixels = {};
 let customHue = 195;
 let flickerScores = {};
@@ -527,7 +529,7 @@ const MODE_NAMES = {
     0:'Off', 1:'Color Detect', 2:'Color Detect', 3:'Motion', 4:'Skin', 5:'Color Detect',
     6:'Bright', 7:'Dark', 8:'Edge', 9:'Chroma', 10:'Color Detect', 11:'Color Detect',
     12:'Flicker', 13:'Color Detect', 14:'Mask', 15:'Eyes', 16:'Lips', 17:'Face',
-    19:'BG Sub'
+    19:'BG Sub', 20:'Texture', 21:'Light glints', 22:'Fingertips', 23:'Contours'
 };
 
 // Face landmark tracking state (MediaPipe Face Landmarker)
@@ -1501,12 +1503,12 @@ const FX_UI_CONFIG = {
         {type:'slider',sid:'slider-rgbgain-r',vid:'val-rgbgain-r',label:'Red',min:0,max:200,step:1,setter:v=>rgbGainR=v},
         {type:'slider',sid:'slider-rgbgain-g',vid:'val-rgbgain-g',label:'Green',min:0,max:200,step:1,setter:v=>rgbGainG=v},
         {type:'slider',sid:'slider-rgbgain-b',vid:'val-rgbgain-b',label:'Blue',min:0,max:200,step:1,setter:v=>rgbGainB=v},
-        {type:'slider',sid:'slider-rgbgain-gamma',vid:'val-rgbgain-gamma',label:'Gamma',min:2,max:50,step:1,setter:v=>rgbGainGamma=v/10}
+        {type:'slider',sid:'slider-rgbgain-gamma',vid:'val-rgbgain-gamma',label:'Gamma',min:2,max:50,step:1,scale:10,setter:v=>rgbGainGamma=v/10}
     ]},
     levels: { label:'Levels', hasRandomize:true, controls:[
         {type:'slider',sid:'slider-levels-inblack',vid:'val-levels-inblack',label:'In Black',min:0,max:255,step:1,setter:v=>levelsInBlack=v},
         {type:'slider',sid:'slider-levels-inwhite',vid:'val-levels-inwhite',label:'In White',min:0,max:255,step:1,setter:v=>levelsInWhite=v},
-        {type:'slider',sid:'slider-levels-gamma',vid:'val-levels-gamma',label:'Gamma',min:2,max:50,step:1,setter:v=>levelsGamma=v/10},
+        {type:'slider',sid:'slider-levels-gamma',vid:'val-levels-gamma',label:'Gamma',min:2,max:50,step:1,scale:10,setter:v=>levelsGamma=v/10},
         {type:'slider',sid:'slider-levels-outblack',vid:'val-levels-outblack',label:'Out Black',min:0,max:255,step:1,setter:v=>levelsOutBlack=v},
         {type:'slider',sid:'slider-levels-outwhite',vid:'val-levels-outwhite',label:'Out White',min:0,max:255,step:1,setter:v=>levelsOutWhite=v}
     ]},
@@ -1532,14 +1534,14 @@ const FX_UI_CONFIG = {
     modulate: { label:'Modulate', hasRandomize:true, controls:[
         {type:'slider',sid:'slider-modulate-freq',vid:'val-modulate-freq',label:'Frequency',min:1,max:50,step:1,setter:v=>modulateFreq=v},
         {type:'slider',sid:'slider-modulate-amp',vid:'val-modulate-amp',label:'Amplitude',min:1,max:100,step:1,setter:v=>modulateAmp=v},
-        {type:'slider',sid:'slider-modulate-speed',vid:'val-modulate-speed',label:'Speed',min:0,max:50,step:1,setter:v=>modulateSpeed=v/10},
+        {type:'slider',sid:'slider-modulate-speed',vid:'val-modulate-speed',label:'Speed',min:0,max:50,step:1,scale:10,setter:v=>modulateSpeed=v/10},
         {type:'selector',cid:'modulate-dir-buttons',label:'Direction',setter:v=>modulateDir=v,
          opts:[{v:'horizontal',l:'HORIZ'},{v:'vertical',l:'VERT'},{v:'both',l:'BOTH'}]}
     ]},
     ripple: { label:'Ripple', hasRandomize:true, controls:[
         {type:'slider',sid:'slider-ripple-freq',vid:'val-ripple-freq',label:'Frequency',min:1,max:20,step:1,setter:v=>rippleFreq=v},
         {type:'slider',sid:'slider-ripple-amp',vid:'val-ripple-amp',label:'Amplitude',min:1,max:50,step:1,setter:v=>rippleAmp=v},
-        {type:'slider',sid:'slider-ripple-speed',vid:'val-ripple-speed',label:'Speed',min:0,max:50,step:1,setter:v=>rippleSpeed=v/10},
+        {type:'slider',sid:'slider-ripple-speed',vid:'val-ripple-speed',label:'Speed',min:0,max:50,step:1,scale:10,setter:v=>rippleSpeed=v/10},
         {type:'slider',sid:'slider-ripple-damping',vid:'val-ripple-damping',label:'Damping',min:0,max:100,step:1,setter:v=>rippleDamping=v}
     ]},
     swirl: { label:'Swirl', hasRandomize:true, controls:[
@@ -1569,7 +1571,7 @@ const FX_UI_CONFIG = {
     elgrid: { label:'Elastic Grid', hasRandomize:true, controls:[
         {type:'slider',sid:'slider-elgrid-size',vid:'val-elgrid-size',label:'Grid Size',min:4,max:32,step:1,setter:v=>elgridSize=v},
         {type:'slider',sid:'slider-elgrid-warp',vid:'val-elgrid-warp',label:'Warp',min:1,max:100,step:1,setter:v=>elgridWarp=v},
-        {type:'slider',sid:'slider-elgrid-speed',vid:'val-elgrid-speed',label:'Speed',min:0,max:50,step:1,setter:v=>elgridSpeed=v/10},
+        {type:'slider',sid:'slider-elgrid-speed',vid:'val-elgrid-speed',label:'Speed',min:0,max:50,step:1,scale:10,setter:v=>elgridSpeed=v/10},
         {type:'toggle',tid:'elgrid-animated-toggle',label:'Animate',setter:v=>elgridAnimated=v}
     ]},
     printstamp: { label:'Print Stamp', hasRandomize:true, controls:[
@@ -1649,7 +1651,7 @@ const FX_UI_CONFIG = {
         {type:'selector',cid:'automata-rule-buttons',label:'Rule',setter:v=>automataRule=v,
          opts:[{v:'decay',l:'DECAY'},{v:'crystal',l:'CRYSTAL'},{v:'conway',l:'CONWAY'},{v:'growth',l:'GROWTH'}]},
         {type:'slider',sid:'slider-automata-speed',vid:'val-automata-speed',label:'Speed',min:1,max:10,step:1,setter:v=>automataSpeed=v},
-        {type:'slider',sid:'slider-automata-threshold',vid:'val-automata-threshold',label:'Threshold',min:20,max:230,step:5,setter:v=>automataThreshold=v}
+        {type:'slider',sid:'slider-automata-threshold',vid:'val-automata-threshold',label:'Threshold',min:20,max:230,step:1,setter:v=>automataThreshold=v}
     ]},
     pixelflow: { label:'Pixel Flow', controls:[
         {type:'slider',sid:'slider-flow-angle',vid:'val-flow-angle',label:'Angle',min:0,max:360,step:5,setter:v=>flowAngle=v},
@@ -1723,7 +1725,7 @@ const FX_HANDS_SYNC_DEFAULTS = {
 
 function getEnergyForBand(band) {
     switch(band) {
-        case 'kick': return smoothBass;
+        case 'kick': return bandDetectors.kick.intensity;
         case 'bass': return smoothBass;
         case 'vocal': return smoothMid;
         case 'hats': return smoothTreble;
@@ -1838,9 +1840,9 @@ let beatDecayValue = 0.82;
 let floatFreqData = null;
 let prevFloatFreqData = null;
 let bandDetectors = {
-    kick:  { low: 40, high: 200,    fluxHistory: [], lastBeat: 0, intensity: 0, cooldown: 200, decay: 0.82 },
-    snare: { low: 200, high: 5000,  fluxHistory: [], lastBeat: 0, intensity: 0, cooldown: 120, decay: 0.82 },
-    hat:   { low: 6000, high: 20000, fluxHistory: [], lastBeat: 0, intensity: 0, cooldown: 60,  decay: 0.65, hfc: true }
+    kick:  { low: 40, high: 200,    fluxHistory: [], lastBeat: -Infinity, intensity: 0, cooldown: 200 },
+    snare: { low: 200, high: 5000,  fluxHistory: [], lastBeat: -Infinity, intensity: 0, cooldown: 120 },
+    hat:   { low: 6000, high: 20000, fluxHistory: [], lastBeat: -Infinity, intensity: 0, cooldown: 60, hfc: true }
 };
 const FLUX_HISTORY_SIZE = 43;
 const FLUX_SENSITIVITY = 1.5;
@@ -2045,6 +2047,7 @@ function setup() {
     setupAudioUIListeners();
     setupTimelineUIListeners();
     setupMaskUIListeners();
+    window.HODWorkspace?.start();
 
     updateButtonStates();
     currentParam = navOrder[0];
@@ -2085,7 +2088,7 @@ function draw() {
         let dispH = height;
 
         // Reserve space for timeline if visible (use cached height to avoid per-frame reflow)
-        if (window._cachedTimelineHeight > 0) {
+        if (!window.HODWorkspace && window._cachedTimelineHeight > 0) {
             dispH -= window._cachedTimelineHeight + 20; // +20 for bottom gap
         }
 
@@ -2234,6 +2237,13 @@ function draw() {
             pop();
         }
 
+        window.HODScenes?.trackChanged(currentMode);
+        // Sample once before either renderer so CPU, Patch and GPU all see
+        // the same gesture and beat on the same frame, even at zero opacity.
+        if (typeof detectHands === 'function') detectHands();
+        if (typeof applyPerEffectAudioSync === 'function') applyPerEffectAudioSync();
+        if (typeof applyPerEffectHandsSync === 'function') applyPerEffectHandsSync();
+
         // VIDEO mode: apply effects to video only (before blobs)
         if (!fxLayerAll && fxMasterOpacity > 0) {
             // Snapshot pre-FX canvas for opacity blending
@@ -2248,8 +2258,6 @@ function draw() {
             _applySplitSideFx(() => {
                 try { applyActiveEffects(); } catch(e) { console.warn('FX error:', e); }
                 try { if (timelineSegments.length > 0) applyTimelineEffects(); } catch(e) { console.warn('Timeline FX error:', e); }
-                if (typeof applyPerEffectAudioSync === 'function') applyPerEffectAudioSync();
-                if (typeof applyPerEffectHandsSync === 'function') applyPerEffectHandsSync();
             });
             // GPU shader pipeline — apply with its own split-side clipping
             _applySplitSideFx(() => { processShaderFX(); });
@@ -2264,14 +2272,17 @@ function draw() {
         // Video overlay (after effects, before blob tracking)
         if (typeof drawOverlay === 'function') drawOverlay();
 
+        // All point looks feed the original tracking and styling pass.
+        if (timelineSegments.length) window.HODScenes?.trackChanged(currentMode);
+        window.HODPoints?.beginFrame(videoEl.elt, frameCount);
         let timeInterval = map(paramValues[5], 0, 100, 0, 1000);
-        if (millis() - lastTrackTime >= timeInterval) {
+        const freshHand = currentMode === 22 && _handSample !== lastBlobHandSample;
+        if (freshHand || millis() - lastTrackTime >= timeInterval) {
+            if (currentMode === 22) lastBlobHandSample = _handSample;
             trackPoints();
             lastTrackTime = millis();
         }
 
-        // Hand detection (independent of blob tracking)
-        if (typeof detectHands === 'function') detectHands();
 
         // Update face tracking status display continuously (cached DOM refs)
         if (currentMode >= 15 && currentMode <= 17 && frameCount % 15 === 0) {
@@ -2302,7 +2313,7 @@ function draw() {
         }
 
         // Update hand tracking status display (independent of face/blob tracking)
-        if (typeof updateHandStatus === 'function' && typeof handsEnabled !== 'undefined' && frameCount % 15 === 0) {
+        if (typeof updateHandStatus === 'function' && typeof handsEnabled !== 'undefined' && (frameCount % 15 === 0 || _handProcessed !== _handSample)) {
             updateHandStatus();
         }
 
@@ -2321,7 +2332,7 @@ function draw() {
         }
 
         // Clip all blob/line drawing to the video frame
-        if (blobsVisible && blobsOpacity > 0) {
+        if (blobsVisible && blobsOpacity > 0 && currentMode !== 0 && currentMode !== 23) {
         if (blobsOpacity < 1.0) {
             if (!_blobOpacityBuf || _blobOpacityBuf.width !== drawingContext.canvas.width || _blobOpacityBuf.height !== drawingContext.canvas.height) {
                 _blobOpacityBuf = document.createElement('canvas');
@@ -2330,11 +2341,15 @@ function draw() {
             }
             _blobOpacityBuf.getContext('2d').drawImage(drawingContext.canvas, 0, 0);
         }
-        drawingContext.save();
+        // p5 caches stroke/fill. Its pop() keeps that cache in sync with
+        // the native context after clipping, including on the next frame.
+        push();
         drawingContext.beginPath();
         drawingContext.rect(videoX, videoY, videoW, videoH);
         drawingContext.clip();
 
+        updateBlobMotion();
+        window.HODPoints?.underlay(drawingContext);
         if (showLines && trackedPoints.length > 1) drawLines();
         if (_trailEnabled && _persistenceEnabled) drawTrails();
         drawHeatmap();
@@ -2358,6 +2373,7 @@ function draw() {
         }
 
         let _tbc = color(trackBoxColor); // parse once, reuse per blob
+        if (activeVizModes.has(8)) blobTagBounds.length = 0;
         for (let p of trackedPoints) {
             // Pulse scaling: each blob swells based on pulseIntensity with random delay
             let pScale = 1.0;
@@ -2365,6 +2381,7 @@ function draw() {
                 let delayed = constrain(pulseIntensity - p.pulseOffset, 0, 1);
                 pScale = 1.0 + 0.2 * delayed;
             }
+            pScale *= window.HODPoints?.scale ?? 1;
             let pw = p.width * pScale;
             let ph = p.height * pScale;
 
@@ -2474,6 +2491,7 @@ function draw() {
                 drawBlobStyle(p, zW, zH, _tbc, _vizA, _vizWt);
                 pop();
             } else {
+                window.HODPoints?.fillNative(drawingContext, p, pw, ph);
                 drawBlobStyle(p, pw, ph, _tbc, 255, trackBoxWeight);
             }
             // Region FX: per-blob shader effects (applies regardless of viz mode)
@@ -2481,6 +2499,7 @@ function draw() {
                 applyRegionFX(p, document.getElementById('defaultCanvas0'));
             }
             drawPointInfo(p);
+            window.HODPoints?.label(drawingContext, p, pw, ph);
         }
         // Inverted region FX renders once, outside ALL blob rects (accumulated above)
         if (typeof flushRegionFXInverted === 'function' && regionFXEnabled && regionFXMode !== 'none') {
@@ -2489,7 +2508,7 @@ function draw() {
         if (blobStyle === 'particle') _updateBlobParticles();
         if (blobStyle === 'email' && typeof HODEmailBlobs !== 'undefined') HODEmailBlobs.drawFrame(trackedPoints);
 
-        drawingContext.restore(); // end clip
+        pop(); // end clip
         if (blobsOpacity < 1.0) {
             drawingContext.save();
             drawingContext.globalAlpha = 1.0 - blobsOpacity;
@@ -2498,10 +2517,11 @@ function draw() {
         }
         } // end blobsVisible
 
-        // Hand overlay (independent of blob visibility — renders on top of blobs)
-        if (typeof drawHandOverlay === 'function') drawHandOverlay();
-        // Hand frame processing (gestures, pinch meter — runs even when viz is off)
+        // Contour looks are an alternative to point marking, never a second set of boxes.
+        window.HODScenes?.render(drawingContext, videoEl.elt, videoX, videoY, videoW, videoH);
+        // Resolve the pose before drawing so a hand frame follows this measurement.
         if (typeof processHandFrame === 'function') processHandFrame();
+        if (typeof drawHandOverlay === 'function') drawHandOverlay();
 
         // ALL mode: apply effects to everything including blobs
         if (fxLayerAll && fxMasterOpacity > 0) {
@@ -2516,8 +2536,6 @@ function draw() {
             _applySplitSideFx(() => {
                 try { applyActiveEffects(); } catch(e) { console.warn('FX error:', e); }
                 try { if (timelineSegments.length > 0) applyTimelineEffects(); } catch(e) { console.warn('Timeline FX error:', e); }
-                if (typeof applyPerEffectAudioSync === 'function') applyPerEffectAudioSync();
-                if (typeof applyPerEffectHandsSync === 'function') applyPerEffectHandsSync();
             });
             _applySplitSideFx(() => { processShaderFX(); });
             if (fxMasterOpacity < 1.0) {
@@ -2544,6 +2562,7 @@ function draw() {
 
     // flash-safe mode: soften sudden brightness changes before the screen, recording or projector see the frame
     if (window.HODFlashSafe) HODFlashSafe.apply(drawingContext.canvas);
+    window.HODScenes?.preview(drawingContext.canvas);
 
     cursor();
     renderMiniSpectrum();
@@ -2889,10 +2908,14 @@ function isFaceTrackMode(mode) {
 
 function setTrackingMode(newMode, opts = {}) {
     if (isNaN(newMode)) return;
+    trackingBypassed = newMode === 0;
+    if (currentMode !== newMode) {
+        trackedPoints = [];
+        lastTrackTime = -Infinity;
+    }
     currentMode = newMode;
     _userMode = currentMode;
     if (currentMode > 0) _trackingLastMode = currentMode;
-    if (!opts.keepTrackTab) window._trackTabUserSelected = false;
     if (currentMode === 3) prevGridPixels = {};
     if (currentMode === 12) flickerScores = {};
     _persistentBlobs = [];
@@ -2918,6 +2941,7 @@ function setTrackingMode(newMode, opts = {}) {
 }
 
 function setupCoreUIListeners() {
+    bindShapeControls();
 
     // Collapsible section toggles
     document.querySelectorAll('.collapsible-toggle').forEach(toggle => {
@@ -2935,60 +2959,11 @@ function setupCoreUIListeners() {
         });
     });
 
-    // Tracking category tab switching — user click sets manual flag to prevent auto-override
-    window._trackTabUserSelected = false;
-    document.querySelectorAll('.tracking-tab').forEach(tab => {
-        tab.addEventListener('click', () => {
-            const tabId = tab.dataset.trackTab;
-            window._trackTabUserSelected = true;
-            document.querySelectorAll('.tracking-tab').forEach(t => {
-                t.classList.remove('active');
-                t.setAttribute('aria-selected', 'false');
-            });
-            tab.classList.add('active');
-            tab.setAttribute('aria-selected', 'true');
-            document.querySelectorAll('.tracking-tab-content').forEach(panel => {
-                panel.classList.toggle('active', panel.dataset.trackTab === tabId);
-            });
-            if (tabId === 'color' && !isColorDetectMode(currentMode)) {
-                _colorDetectPreset = 'custom';
-                setTrackingMode(5, { keepTrackTab: true });
-            } else if (tabId === 'ai' && !isFaceTrackMode(currentMode)) {
-                setTrackingMode(17, { keepTrackTab: true });
-            }
-        });
-    });
-
-    // Tracking ON/OFF toggle
+    // There is one master switch for the main canvas, preview and recording.
     const trackingToggle = document.getElementById('tracking-toggle');
-    const trackingBody = document.getElementById('tracking-body');
-    const detectionTuningSection = document.getElementById('detection-tuning-section');
-    const displaySection = document.getElementById('display-section');
-    const advancedTrackingSection = document.getElementById('advanced-tracking-section');
-    if (trackingToggle) {
-        trackingToggle.addEventListener('change', () => {
-            const isOn = trackingToggle.checked;
-            if (isOn) {
-                // Restore last mode
-                setTrackingMode(_trackingLastMode || 5);
-                if (trackingBody) trackingBody.classList.remove('tracking-off');
-                if (detectionTuningSection) detectionTuningSection.style.display = '';
-                if (displaySection) displaySection.style.display = '';
-                if (advancedTrackingSection) advancedTrackingSection.style.display = '';
-            } else {
-                // Save current mode and turn off
-                if (currentMode > 0) _trackingLastMode = currentMode;
-                currentMode = 0;
-                _userMode = 0;
-                exitMaskMode();
-                if (trackingBody) trackingBody.classList.add('tracking-off');
-                if (detectionTuningSection) detectionTuningSection.style.display = 'none';
-                if (displaySection) displaySection.style.display = 'none';
-                if (advancedTrackingSection) advancedTrackingSection.style.display = 'none';
-            }
-            updateButtonStates();
-        });
-    }
+    trackingToggle.addEventListener('change', () => {
+        setTrackingMode(trackingToggle.checked ? _trackingLastMode : 0);
+    });
 
     // Settings modal toggle (functions defined globally for keyPressed access)
     const settingsBtn = document.getElementById('settings-btn');
@@ -3162,7 +3137,7 @@ function setupCoreUIListeners() {
 
     // Populate sheet section tabs (clone from top bar nav)
     function populateSheetTabs() {
-        if (!sheetTabs) return;
+        if (!sheetTabs || window.HODWorkspace) return;
         const topTabs = document.querySelectorAll('.tb-section-nav .section-tab');
         sheetTabs.innerHTML = '';
         topTabs.forEach(tab => {
@@ -3220,6 +3195,7 @@ function setupCoreUIListeners() {
 
     // Initialize bottom sheet on resize
     function initBottomSheet() {
+        if (window.HODWorkspace) return;
         if (isBottomSheetMode()) {
             if (sheetHandle) sheetHandle.style.display = '';
             populateSheetTabs();
@@ -3243,47 +3219,20 @@ function setupCoreUIListeners() {
     };
 
     // ── Section nav ──
-    let previousSection = 'create';
     function switchSection(section) {
-        // Toggle: clicking Timeline again returns to previous section
-        if (section === 'timeline' && currentSection === 'timeline') {
-            section = previousSection;
+        // Timeline is a tray. It never changes the active inspector or camera.
+        if (section === 'timeline') {
+            window.HODWorkspace.setTimeline(true);
+            return;
         }
+        if (!SECTION_META[section]) return;
         const prev = currentSection;
-        if (prev !== 'timeline') previousSection = prev;
         currentSection = section;
         document.body.dataset.section = section;
-
-        // Section color theming — update CSS variables
-        var meta = SECTION_META[section];
-        if (meta) {
-            document.documentElement.style.setProperty('--section-color', meta.color);
-            document.documentElement.style.setProperty('--section-rgb', meta.rgb);
-        }
-
-        document.querySelectorAll('.section-tab').forEach(t => {
-            const isActive = t.dataset.section === section;
-            t.classList.toggle('active', isActive);
-            t.setAttribute('aria-selected', isActive ? 'true' : 'false');
-        });
-
-        document.querySelectorAll('.section-content').forEach(el => {
-            const sections = (el.dataset.sectionContent || '').split(' ');
-            el.classList.toggle('section-active', sections.includes(section));
-        });
-
-        // Timeline section: show/hide timeline container
-        if (section === 'timeline' && prev !== 'timeline') {
-            // Remember if timeline was already visible before we force-show it
-            window._timelineWasVisible = ui.tlContainer && !ui.tlContainer.classList.contains('hidden');
-            if (ui.tlContainer) ui.tlContainer.classList.remove('hidden');
-            if (typeof renderTimelineSegments === 'function') renderTimelineSegments();
-            if (typeof renderTimelineRuler === 'function') renderTimelineRuler();
-            updateSlimEffectsList();
-        } else if (prev === 'timeline' && section !== 'timeline') {
-            // Leaving timeline section: restore to previous hidden state
-            if (ui.tlContainer && !window._timelineWasVisible) ui.tlContainer.classList.add('hidden');
-        }
+        window.HODWorkspace.enter(section, prev);
+        const meta = SECTION_META[section];
+        document.documentElement.style.setProperty('--section-color', meta.color);
+        document.documentElement.style.setProperty('--section-rgb', meta.rgb);
 
         // Audio section: update sync summary
         if (section === 'audio' && typeof buildAudioSyncSummaryPanel === 'function') {
@@ -3300,16 +3249,8 @@ function setupCoreUIListeners() {
         if (typeof updatePanelBadges === 'function') updatePanelBadges();
         if (typeof renderCanvasOverlay === 'function') renderCanvasOverlay();
 
-        // Show section intro (Layer 3)
-        if (typeof _showSectionIntro === 'function') {
-            clearTimeout(switchSection._introTimer);
-            switchSection._introTimer = setTimeout(function() { _showSectionIntro(section); }, 200);
-        }
-
-        // Recalculate layout after CSS changes
-        requestAnimationFrame(() => {
-            if (typeof windowResized === 'function') windowResized();
-        });
+        // All tools share a fixed rendering buffer. A tab change must not
+        // clear that buffer or move the subject between recorded frames.
     }
     window.switchSection = switchSection;
 
@@ -3389,7 +3330,7 @@ function setupCoreUIListeners() {
             if (!disc.audio) return { title: 'You have effects active. Try adding audio.', body: 'Audio sync is the clearest next unlock for this composition.', action: 'go-audio', actionLabel: '\u2192 Audio', badge: 'Audio next',
                 steps: [{ t:'Load video', d:'Source is live.', done:true, cur:false, act:'focus-upload' },{ t:'Choose an effect', d: effectName ? effectName + ' is active.' : 'Effect active.', done:true, cur:false, act:'choose-effect' },{ t:'Connect audio', d:'Switch to Audio and map the first sync target.', done:false, cur:true, act:'go-audio' }] };
             if (!disc.tracking) return { title: 'The scene is reacting. Tracking is next.', body: 'Let effects orbit a face, object, or motion field.', action: 'go-track', actionLabel: '\u2192 Track', badge: 'Tracking next',
-                steps: [{ t:'Video', d:'Live.', done:true, cur:false, act:'focus-upload' },{ t:'Effects', d: effectName || 'Active', done:true, cur:false, act:'choose-effect' },{ t:'Audio', d:'Synced.', done:true, cur:false, act:'go-audio' },{ t:'Add tracking', d:'Choose a tracker family and mode.', done:false, cur:true, act:'go-track' }] };
+                steps: [{ t:'Video', d:'Live.', done:true, cur:false, act:'focus-upload' },{ t:'Effects', d: effectName || 'Active', done:true, cur:false, act:'choose-effect' },{ t:'Audio', d:'Synced.', done:true, cur:false, act:'go-audio' },{ t:'Add tracking', d:'Choose a look and a target in Blob Tracking.', done:false, cur:true, act:'go-track' }] };
             if (!disc.timeline) return { title: 'Sequence the changes next.', body: 'A short cue lane makes the piece feel intentional.', action: 'go-timeline', actionLabel: '\u2192 Timeline', badge: 'Timeline next',
                 steps: [{ t:'Video', d:'Ready.', done:true, cur:false, act:'focus-upload' },{ t:'Effects', d: effectName || 'Active', done:true, cur:false, act:'choose-effect' },{ t:'Audio', d:'Synced.', done:true, cur:false, act:'go-audio' },{ t:'Tracking', d: modeName || 'Active', done:true, cur:false, act:'go-track' },{ t:'Sequence', d:'Lay down cue segments.', done:false, cur:true, act:'go-timeline' }] };
             return { title: 'The whole stack is alive. Capture it.', body: 'Move to Export and record a clean pass.', action: 'go-export', actionLabel: '\u2192 Export', badge: 'Ready',
@@ -3404,7 +3345,7 @@ function setupCoreUIListeners() {
 
         if (section === 'track') {
             const tracking = disc.tracking;
-            return { title: tracking ? 'Tracking is live. Sequence next.' : 'Choose a tracker and lock onto motion.', body: tracking ? 'A short timeline cue lane will add intention.' : 'Start with the detector family, then pick a mode.', action: tracking ? 'go-timeline' : '', actionLabel: tracking ? '\u2192 Timeline' : '\u2192 Detect', badge: tracking ? 'Tracker live' : 'Detect next',
+            return { title: tracking ? 'Tracking is live. Sequence next.' : 'Choose a tracker and lock onto motion.', body: tracking ? 'A short timeline cue lane will add intention.' : 'Choose a look, then use Follow to pick a target.', action: tracking ? 'go-timeline' : '', actionLabel: tracking ? '\u2192 Timeline' : '\u2192 Detect', badge: tracking ? 'Tracker live' : 'Detect next',
                 steps: [{ t:'Choose a family', d:'Color, Analysis, or Face.', done:true, cur:false, act:'' },{ t:'Pick a mode', d:'Lock onto a subject or motion field.', done:tracking, cur:!tracking, act:'' },{ t:'Style overlay', d:'Choose blob style + viz mode.', done:tracking, cur:false, act:'' },{ t:'Move to timeline', d:'Sequence tracking over time.', done:false, cur:tracking, act:'go-timeline' }] };
         }
 
@@ -3482,7 +3423,10 @@ function setupCoreUIListeners() {
     function setGuideVisible(visible) {
         _guideVisible = visible;
         if (_guideRail) _guideRail.classList.toggle('hidden', !visible);
-        if (_guideToolbarBtn) _guideToolbarBtn.classList.toggle('active', visible);
+        if (_guideToolbarBtn) {
+            _guideToolbarBtn.classList.toggle('active', visible);
+            _guideToolbarBtn.setAttribute('aria-expanded', String(visible));
+        }
         _syncAudioCard();
     }
 
@@ -3540,109 +3484,34 @@ function setupCoreUIListeners() {
 
     // ── Layer 2: First-Run Onboarding ──
     var _obOverlay = document.getElementById('onboarding-overlay');
-    var _obLaunch = document.getElementById('ob-launch');
-    var _obSkip = document.getElementById('ob-skip');
-    var _obState = { source: null, effect: null, audioConnected: false };
-
-    function _updateOnboardingCards() {
-        if (!_obOverlay) return;
-        var seeComplete = !!_obState.source;
-        var feelComplete = !!_obState.effect;
-        var hearComplete = _obState.audioConnected;
-
-        var modes = {
-            see: seeComplete ? 'complete' : 'active',
-            feel: !seeComplete ? 'locked' : feelComplete ? 'complete' : 'active',
-            hear: !feelComplete ? 'locked' : hearComplete ? 'complete' : 'active'
-        };
-
-        ['see','feel','hear'].forEach(function(key) {
-            var card = _obOverlay.querySelector('[data-card="' + key + '"]');
-            if (!card) return;
-            card.classList.remove('is-locked','is-active','is-complete','is-unlocking');
-            card.classList.add('is-' + modes[key]);
-            var st = card.querySelector('[data-status]');
-            if (st) st.textContent = modes[key] === 'locked' ? 'Locked' : modes[key] === 'complete' ? '\u2713 Done' : 'Live';
-        });
-
-        // Update descriptions
-        var sd = document.getElementById('ob-see-desc');
-        if (sd) sd.textContent = seeComplete ? _obState.source + ' is ready. The effects layer is now unlocked.' : 'Start with motion. Once there is footage, the effects shelf wakes up.';
-        var fd = document.getElementById('ob-feel-desc');
-        if (fd) fd.textContent = feelComplete ? _obState.effect + ' is active. The final step is to connect audio.' : 'Choose the first look. A single effect opens the door to audio-driven motion.';
-        var hd = document.getElementById('ob-hear-desc');
-        if (hd) hd.textContent = hearComplete ? 'Audio is connected. The scene is breathing with sound.' : 'Audio sync is the heart of H.O.D. Connect it and the scene starts breathing.';
-
-        // Update button states
-        _obOverlay.querySelectorAll('[data-ob-source]').forEach(function(btn) {
-            var val = btn.dataset.obSource === 'upload' ? 'Upload' : 'Camera';
-            btn.classList.toggle('is-selected', _obState.source === val);
-        });
-        _obOverlay.querySelectorAll('[data-ob-effect]').forEach(function(btn) {
-            btn.classList.toggle('is-selected', _obState.effect === btn.dataset.obEffect);
-        });
-        var audioBtn = _obOverlay.querySelector('[data-ob-audio]');
-        if (audioBtn) {
-            audioBtn.classList.toggle('is-selected', hearComplete);
-            audioBtn.textContent = hearComplete ? 'Audio Connected' : 'Connect Audio';
+    function _launchFromOnboarding(action) {
+        _obOverlay.close();
+        _obOverlay.classList.add('is-hidden');
+        try { localStorage.setItem('hod-onboarded', 'true'); } catch (_) {}
+        if (action === 'editor') {
+            switchSection('create');
+        } else {
+            switchSection('track');
+            if (action === 'demo') window.HODScenes.demo();
+            if (action === 'camera' && !usingWebcam) ui.webcamBtn.click();
         }
-
-        // Pulse unlocking cards
-        if (seeComplete && !feelComplete) _pulseCard(_obOverlay.querySelector('[data-card="feel"]'));
-        if (feelComplete && !hearComplete) _pulseCard(_obOverlay.querySelector('[data-card="hear"]'));
-
-        // Show launch button
-        if (_obLaunch) _obLaunch.classList.toggle('is-visible', hearComplete);
     }
 
-    function _pulseCard(card) {
-        if (!card || card.classList.contains('is-locked')) return;
-        card.classList.remove('is-unlocking');
-        void card.offsetWidth;
-        card.classList.add('is-unlocking');
-        setTimeout(function() { card.classList.remove('is-unlocking'); }, 760);
+    function showWelcome() {
+        if (!_obOverlay || _obOverlay.open) return;
+        _obOverlay.classList.remove('is-hidden');
+        _obOverlay.showModal();
     }
 
-    function _launchFromOnboarding(completedAll) {
-        if (_obOverlay) _obOverlay.classList.add('is-hidden');
-        localStorage.setItem('hod-onboarded', 'true');
-        // Show section intro for current section
-        setTimeout(function() { _showSectionIntro(_guideSection); }, 240);
-    }
-
-    // Onboarding click handler
-    if (_obOverlay) {
-        _obOverlay.addEventListener('click', function(e) {
-            var srcBtn = e.target.closest('[data-ob-source]');
-            if (srcBtn) {
-                _obState.source = srcBtn.dataset.obSource === 'upload' ? 'Upload' : 'Camera';
-                _updateOnboardingCards();
-                return;
-            }
-            var fxBtn = e.target.closest('[data-ob-effect]');
-            if (fxBtn) {
-                _obState.effect = fxBtn.dataset.obEffect;
-                _updateOnboardingCards();
-                return;
-            }
-            var audioBtn = e.target.closest('[data-ob-audio]');
-            if (audioBtn) {
-                _obState.audioConnected = true;
-                _updateOnboardingCards();
-                return;
-            }
-        });
-    }
-    if (_obLaunch) _obLaunch.addEventListener('click', function() { _launchFromOnboarding(true); });
-    if (_obSkip) _obSkip.addEventListener('click', function() { _launchFromOnboarding(false); });
-
-    // Replay intro
-    var _replayBtn = document.getElementById('tb-replay-intro-btn');
-    if (_replayBtn) _replayBtn.addEventListener('click', function() {
-        _obState = { source: null, effect: null, audioConnected: false };
-        _updateOnboardingCards();
-        if (_obOverlay) _obOverlay.classList.remove('is-hidden');
+    document.getElementById('ob-launch').addEventListener('click', () => _launchFromOnboarding('demo'));
+    document.getElementById('ob-file').addEventListener('click', () => _launchFromOnboarding('file'));
+    document.getElementById('ob-camera').addEventListener('click', () => _launchFromOnboarding('camera'));
+    document.getElementById('ob-skip').addEventListener('click', () => _launchFromOnboarding('editor'));
+    _obOverlay.addEventListener('cancel', e => {
+        e.preventDefault();
+        _launchFromOnboarding('editor');
     });
+    document.getElementById('tb-replay-intro-btn')?.addEventListener('click', showWelcome);
 
     // ── Layer 3: Section Intros ──
     var _introEl = document.getElementById('section-intro');
@@ -3699,13 +3568,13 @@ function setupCoreUIListeners() {
     var _tourCompleted = false;
 
     var TOUR_STEPS = [
-        { section: 'create', targetId: 'upload-group',      title: 'Upload or Camera', body: 'Start by loading a video file or switching on your webcam. Everything else keys off live footage.' },
-        { section: 'create', targetId: 'right-panel',       title: 'Effects Browser',  body: 'Browse Color, Distortion, Pattern, and Overlay effects. Click any card to apply it instantly.' },
-        { section: 'create', targetId: 'guide-rail',        title: 'Your Guide',       body: 'The guide rail shows one smart suggestion at a time and tracks your discovery progress.' },
-        { section: 'audio',  targetId: 'audio-source-row',  title: 'Audio Source',      body: 'Choose FILE, MIC, or VIDEO as the sound input. Audio sync is the heart of H.O.D.' },
-        { section: 'audio',  targetId: 'audio-sync-toggle', title: 'Sync Toggle',       body: 'Turn Sync ON and map targets like MIX, QTY, HUE, PULSE. Sound drives the visuals.' },
-        { section: 'track',  targetId: 'tracking-modes',    title: 'Tracking Modes',    body: 'Color Detect, Analysis, and Face Track each lock onto motion differently. Pick one to start.' },
-        { section: 'export', targetId: 'tb-record-group',   title: 'Record',            body: 'Hit the record button to capture everything \u2014 effects, tracking, and audio sync.' }
+        { section: 'create', targetId: 'studio-video-source', title: 'Your picture', body: 'Load a video, use the camera, or try the demo. This preview stays with you as you work.' },
+        { section: 'create', targetId: 'fx-view-switcher', title: 'Effects', body: 'Choose a look from Library or Presets. Frame controls the camera. Layers shows what is playing.' },
+        { section: 'track', targetId: 'studio-track', title: 'Blob Tracking', body: 'Choose a look and what to follow. The same boxes can reveal a second video.' },
+        { section: 'hands', targetId: 'hand-viz-buttons', title: 'Hand Tracking', body: 'Turn on hand detection. Draw the motion or use a gesture to control an effect.' },
+        { section: 'audio', targetId: 'studio-sound-source', title: 'Audio', body: 'Add a song, connect a mic, or use your video sound. Turn on sync to choose a beat response.' },
+        { section: 'audio', targetId: 'studio-timeline', title: 'Timeline', body: 'Open the timeline below the picture to arrange effects and save tracking changes.' },
+        { section: 'export', targetId: 'studio-capture', title: 'Export', body: 'Choose a size and format, then record a take or save a frame. The controls stay out of your video.' }
     ];
 
     function _updateTour() {
@@ -3726,7 +3595,7 @@ function setupCoreUIListeners() {
             var target = document.getElementById(step.targetId);
             if (target) {
                 target.classList.add('is-tour-target');
-                var parent = target.closest('.panel, #top-bar, #timeline-container');
+                var parent = target.closest('#hod-scenes, #top-bar');
                 if (parent) parent.classList.add('is-tour-parent');
                 target.scrollIntoView({ block: 'center', behavior: 'smooth' });
             }
@@ -3740,6 +3609,7 @@ function setupCoreUIListeners() {
     }
 
     function _startTour() {
+        setGuideVisible(false);
         _tourActive = true;
         _tourStep = 0;
         if (_tourOverlay) _tourOverlay.classList.add('is-visible');
@@ -3785,13 +3655,12 @@ function setupCoreUIListeners() {
     // ── Initialize guide system ──
     (function initGuide() {
         var prefs = _loadGuidePrefs();
-        var shouldShow = prefs.dismissed !== true;
+        var shouldShow = prefs.dismissed === false;
 
         // Check if onboarding should show
-        if (!localStorage.getItem('hod-onboarded') && _obOverlay) {
-            _obOverlay.classList.remove('is-hidden');
-            _updateOnboardingCards();
-        }
+        try {
+            if (!localStorage.getItem('hod-onboarded')) showWelcome();
+        } catch (_) { showWelcome(); }
 
         // Tour button text
         if (prefs.tourCompleted) {
@@ -3978,7 +3847,10 @@ function setupCoreUIListeners() {
     window.updateSlimEffectsList = updateSlimEffectsList;
 
     document.querySelectorAll('.section-tab').forEach(tab => {
-        tab.addEventListener('click', () => switchSection(tab.dataset.section));
+        tab.addEventListener('click', () => {
+            if (tab.dataset.section === 'export' && currentSection === 'export') window.HODWorkspace.done();
+            else switchSection(tab.dataset.section);
+        });
     });
 
     // ── Export section button wiring ──
@@ -4211,8 +4083,7 @@ function setupCoreUIListeners() {
         btn.addEventListener('click', (e) => {
             showLines = (e.target.dataset.value === 'on');
             document.getElementById('line-options-group').style.display = showLines ? '' : 'none';
-            // Only update line button active states — don't call full updateButtonStates()
-            // which auto-switches tracking tabs and causes unwanted mode tab changes
+            // Keep this action scoped to the line buttons.
             ui.lineButtons.forEach(b => {
                 const isOn = b.dataset.value === 'on';
                 b.classList.toggle('active', showLines === isOn);
@@ -4570,7 +4441,7 @@ function setupCoreUIListeners() {
 
             if (val === 'file') {
                 // Stop other sources
-                if (typeof micActive !== 'undefined' && micActive && typeof stopMicrophone === 'function') stopMicrophone();
+                if ((micActive || micRequest) && typeof stopMicrophone === 'function') stopMicrophone();
                 if (typeof videoAudioActive !== 'undefined' && videoAudioActive && typeof stopVideoAudio === 'function') stopVideoAudio();
                 // Show file upload area
                 if (fileUpload) fileUpload.style.display = '';
@@ -4579,7 +4450,7 @@ function setupCoreUIListeners() {
             } else if (val === 'mic') {
                 if (fileUpload) fileUpload.style.display = 'none';
                 if (typeof toggleMicrophone === 'function') {
-                    if (typeof micActive !== 'undefined' && micActive) {
+                    if (micActive || micRequest) {
                         stopMicrophone();
                     } else {
                         startMicrophone();
@@ -4619,7 +4490,7 @@ function setupCoreUIListeners() {
     // Cross-link navigation between panels
     let linkToCamera = document.getElementById('link-to-camera');
     if (linkToCamera) linkToCamera.addEventListener('click', () => {
-        // Switch to Create section where camera controls live
+        // Open Effects section where camera controls live
         switchSection('create');
     });
     let linkToZoom = document.getElementById('link-to-zoom');
@@ -4726,45 +4597,12 @@ function setupCoreUIListeners() {
 
 // ── STATUS ROW ───────────────────────────
 
-const _MODE_NAMES = {
-    0:'Off', 1:'Color Detect', 2:'Color Detect', 3:'Motion', 4:'Skin', 5:'Color Detect', 6:'Bright',
-    7:'Dark', 8:'Edge', 9:'Chroma', 10:'Color Detect', 11:'Color Detect', 12:'Flicker',
-    13:'Color Detect', 14:'Mask', 15:'Eyes', 16:'Lips', 17:'Face', 19:'BG Sub'
-};
-const _MODE_FAMILY = {
-    1:'Color', 2:'Color', 5:'Color', 10:'Color', 11:'Color', 13:'Color',
-    3:'Analysis', 4:'Analysis', 6:'Analysis', 7:'Analysis', 8:'Analysis',
-    9:'Analysis', 12:'Analysis', 19:'Analysis',
-    14:'AI', 15:'Face', 16:'Face', 17:'Face'
-};
 function _updateTrackingStatusRow() {
-    const famEl = document.getElementById('tracking-status-family');
-    const modeEl = document.getElementById('tracking-status-mode');
-    const stateEl = document.getElementById('tracking-status-state');
-    if (!famEl) return;
-    if (currentMode === 0) {
-        famEl.textContent = '—';
-        modeEl.textContent = 'Off';
-        stateEl.textContent = '';
-        return;
-    }
-    famEl.textContent = _MODE_FAMILY[currentMode] || '—';
-    modeEl.textContent = _MODE_NAMES[currentMode] || '—';
-    // Status hints
-    if (isColorDetectMode(currentMode)) {
-        const preset = _colorDetectPreset && _colorDetectPreset !== 'custom' ? _colorDetectPreset : 'sampled';
-        stateEl.textContent = preset.charAt(0).toUpperCase() + preset.slice(1);
-    } else if (currentMode === 14) {
-        stateEl.textContent = maskReady ? 'Tracking' : 'Click subject';
-    } else if (isFaceTrackMode(currentMode)) {
-        stateEl.textContent = (faceLandmarkCache && faceLandmarkCache.length > 0)
-            ? faceLandmarkCache.length + ' face' + (faceLandmarkCache.length > 1 ? 's' : '')
-            : (window.mpFaceLandmarkerReady ? 'No face' : 'Loading...');
-    } else if (currentMode === 19) {
-        stateEl.textContent = window._bgRefFrame ? 'BG captured' : 'Capture BG first';
-    } else {
-        stateEl.textContent = '';
-    }
+    const output = document.getElementById('bt-target');
+    if (!output) return;
+    const text = currentMode === 0 ? '' : currentMode === 23 ?
+        window.HODScenes?.lookName || 'Contours' : MODE_NAMES[currentMode] || '';
+    if (output.textContent !== text) output.textContent = text;
 }
 
 // ── STATE UPDATE ──────────────────────────
@@ -4776,39 +4614,9 @@ function updateButtonStates() {
         btn.classList.toggle('active', modeValue === currentMode);
     });
 
-    // Sync tracking toggle with current mode
     const trackingToggle = document.getElementById('tracking-toggle');
     if (trackingToggle) trackingToggle.checked = currentMode > 0;
-    // Sync tracking body + dependent sections visibility
-    const trackingBody = document.getElementById('tracking-body');
-    const _detTuning = document.getElementById('detection-tuning-section');
-    const _dispSec = document.getElementById('display-section');
-    const _advSec = document.getElementById('advanced-tracking-section');
-    if (trackingBody) trackingBody.classList.toggle('tracking-off', currentMode === 0);
-    if (_detTuning) _detTuning.style.display = currentMode === 0 ? 'none' : '';
-    if (_dispSec) _dispSec.style.display = currentMode === 0 ? 'none' : '';
-    if (_advSec) _advSec.style.display = currentMode === 0 ? 'none' : '';
-    // Auto-switch detection family tab ONLY when mode changes
-    // Respects user's manual tab selection — only overrides when they pick a new mode
-    if (currentMode > 0 && !window._trackTabUserSelected) {
-        if (window._trackTabLastMode !== currentMode) {
-            window._trackTabLastMode = currentMode;
-            const analysisModes = [3,6,7,12];
-            const aiModes = [15,16,17];
-            let targetTab = 'color';
-            if (analysisModes.includes(currentMode)) targetTab = 'analysis';
-            else if (aiModes.includes(currentMode)) targetTab = 'ai';
-            document.querySelectorAll('.tracking-tab').forEach(t => {
-                const isActive = t.dataset.trackTab === targetTab;
-                t.classList.toggle('active', isActive);
-                t.setAttribute('aria-selected', isActive ? 'true' : 'false');
-            });
-            document.querySelectorAll('.tracking-tab-content').forEach(p => {
-                p.classList.toggle('active', p.dataset.trackTab === targetTab);
-            });
-        }
-    }
-    // Update status row
+    window.HODScenes?.trackChanged(currentMode);
     _updateTrackingStatusRow();
 
     // Mode-specific inline controls
@@ -4833,7 +4641,7 @@ function updateButtonStates() {
     });
 
     // Mask controls visibility
-    document.getElementById('mask-controls-group').style.display = 'none';
+    document.getElementById('mask-controls-group').style.display = currentMode === 14 ? '' : 'none';
     if (currentMode === 14) {
         let statusEl = document.getElementById('mask-status');
         let hintEl = document.getElementById('mask-hint');
@@ -4952,9 +4760,8 @@ function updateButtonStates() {
     if (ui.btnPhoto) ui.btnPhoto.disabled = !videoLoaded && !usingWebcam;
 
     // Contextual param dimming
-    const colorModes = new Set([1, 2, 5, 10, 11, 13]);
     let g1 = document.getElementById('group-1');
-    if (g1) g1.classList.toggle('param-dimmed', !colorModes.has(currentMode));
+    if (g1) g1.hidden = currentMode === 22;
 
     // Sync layer panel
     if (typeof updateLayerStates === 'function') updateLayerStates();
@@ -5054,10 +4861,12 @@ function updateTopBar() {
         _tbPrev.hasSource = hasSource;
         if (el.empty) el.empty.classList.toggle('hidden', hasSource);
     }
-    // Mode
-    if (el.mode && currentMode !== _tbPrev.mode) {
+    // Show the same live mode as the tracking panel, including timeline changes.
+    const modeName = currentMode === 23 ? window.HODScenes?.lookName || 'Contours' : MODE_NAMES[currentMode];
+    if (el.mode && (currentMode !== _tbPrev.mode || _tbPrev.modeName !== modeName)) {
+        _tbPrev.modeName = modeName;
         _tbPrev.mode = currentMode;
-        el.mode.textContent = MODE_NAMES[currentMode] || 'OFF';
+        el.mode.textContent = modeName || 'Off';
         el.mode.classList.toggle('active', currentMode > 0);
     }
     // FX badge
@@ -5327,16 +5136,37 @@ function flipCamera() {
     startWebcam(null, _currentFacingMode);
 }
 
+// Stop any pending reads before revoking a local file. p5 also adds
+// <source> elements, so clearing only the parent src leaves a live URL.
+function retireVideoSource() {
+    const media = videoEl?.elt;
+    if (media) {
+        media.pause();
+        if (media.srcObject) {
+            media.srcObject.getTracks().forEach(track => track.stop());
+            media.srcObject = null;
+        }
+        media.removeAttribute('src');
+        media.querySelectorAll('source').forEach(node => node.remove());
+        media.load();
+        videoEl.remove();
+        videoEl = null;
+    }
+    if (currentVideoUrl) {
+        URL.revokeObjectURL(currentVideoUrl);
+        currentVideoUrl = null;
+    }
+    resetShaderHistory();
+}
+
 async function startWebcam(deviceId, facingMode) {
     const requestId = ++_cameraRequestId;
+    ++_videoLoadGen;
     if (typeof videoAudioActive !== 'undefined' && videoAudioActive && typeof stopVideoAudio === 'function') stopVideoAudio();
     if (typeof _videoAudioSource !== 'undefined') _videoAudioSource = null;
     const vab = document.getElementById('audio-src-video');
     if (vab) { vab.disabled = true; vab.classList.remove('active'); }
-    if (videoEl) {
-        if (videoEl.elt?.srcObject) videoEl.elt.srcObject.getTracks().forEach(t => t.stop());
-        videoEl.remove(); videoEl = null;
-    }
+    retireVideoSource();
     usingWebcam = true;
     videoLoaded = false;
     videoPlaying = false;
@@ -5344,7 +5174,7 @@ async function startWebcam(deviceId, facingMode) {
     hideTimeline();
     ui.webcamBtn.classList.add('active');
     ui.fileName.innerText = 'connecting camera…';
-    currentMode = 5; _userMode = 5; _trackingLastMode = 5;
+    window.HODPoints?.prepareCamera();
     const savedDevice = facingMode ? deviceId : (deviceId || localStorage.getItem('hod-camera-device') || undefined);
     // Explicit choices must never silently connect to a different camera.
     const constraints = { audio: false, video: savedDevice
@@ -5364,6 +5194,7 @@ async function startWebcam(deviceId, facingMode) {
             : ['NotFoundError', 'OverconstrainedError'].includes(error.name) ? 'selected camera unavailable'
             : 'camera connection failed';
         ui.fileName.innerText = reason + ' — reconnect or choose another camera';
+        window.HODScenes?.report(reason + '. Reconnect or choose a video.');
         console.warn('[Camera]', error.name, error.message);
         syncPlayIcon(false);
         populateCameraDevices();
@@ -5465,7 +5296,7 @@ function handleFile(event) {
     _dbg('handleFile fired');
     const file = event.target.files[0];
     if (!file) { _dbg('no file selected'); return; }
-    _dbg('file: ' + file.name + ' type=' + (file.type || '(empty)') + ' size=' + file.size);
+    _dbg('media type=' + (file.type || '(empty)'));
     // iOS Safari may report empty file.type — fall back to extension check
     const ext = file.name.split('.').pop().toLowerCase();
     const isVideo = file.type.startsWith('video/') || ['mp4','mov','webm','m4v','avi','mkv','qt'].includes(ext);
@@ -5478,18 +5309,17 @@ function handleFile(event) {
         }
         // Reset video audio source since element is being replaced
         if (typeof _videoAudioSource !== 'undefined') _videoAudioSource = null;
-        if (videoEl) { videoEl.stop(); videoEl.remove(); }
+        const gen = ++_videoLoadGen;
+        retireVideoSource();
+        videoLoaded = videoPlaying = false;
         ui.fileName.innerText = file.name;
         ui.fileName.title = file.name;
         // No song loaded: draw this video's own sound on the timeline (waveform + beats). Display only.
         if (!window._audioFileName && file.size < 300 * 1024 * 1024 && typeof analyzeAudioForTimeline === 'function') {
             analyzeAudioForTimeline(file, { fromVideo: true });
         }
-        if (currentVideoUrl) URL.revokeObjectURL(currentVideoUrl);
         currentVideoUrl = URL.createObjectURL(file);
-        _dbg('blobURL created: ' + currentVideoUrl.slice(0, 60));
         const url = currentVideoUrl;
-        const gen = ++_videoLoadGen;
         const thisUrl = url;
 
         videoEl = createVideo(url, () => {
@@ -5497,7 +5327,7 @@ function handleFile(event) {
             _dbg('createVideo callback fired — video ready');
             videoEl.volume(0); videoEl.loop(); videoEl.hide();
             videoLoaded = true; videoPlaying = true;
-            // Onboarding is handled by the guide system on page load
+            window.HODScenes?.loaded(file);
             // Refresh guide + canvas overlay when video loads (discovery state changed)
             try {
                 if (typeof renderGuide === 'function') renderGuide();
@@ -5561,14 +5391,12 @@ function handleFile(event) {
             // Capture duration for timeline
             videoEl.elt.addEventListener('loadedmetadata', () => {
                 videoDuration = videoEl.elt.duration;
-                showTimeline();
                 renderTimelineSegments();
                 if (typeof refreshTimeline === 'function') refreshTimeline();
             });
             // Fallback if metadata already loaded
             if (videoEl.elt.duration) {
                 videoDuration = videoEl.elt.duration;
-                showTimeline();
             }
             // The video's sound may have been read before its length was known: redraw at the real length.
             if (typeof refreshTimeline === 'function') refreshTimeline();
@@ -5606,12 +5434,16 @@ function handleFile(event) {
         }
         // Handle video load errors (unsupported format, corrupt file)
         if (videoEl && videoEl.elt) {
+            videoEl.elt.addEventListener('seeked', () => {
+                if (gen === _videoLoadGen) resetShaderHistory();
+            });
             videoEl.elt.addEventListener('error', (e) => {
                 if (gen !== _videoLoadGen) return;
                 const err = videoEl.elt.error;
                 _dbg('VIDEO ERROR: code=' + (err?.code || '?') + ' msg=' + (err?.message || 'none'));
                 videoLoaded = false; videoPlaying = false;
                 ui.fileName.innerText = 'video failed to load';
+                window.HODScenes?.failed(file);
                 syncPlayIcon(false);
                 if (currentVideoUrl === thisUrl) { URL.revokeObjectURL(currentVideoUrl); currentVideoUrl = null; }
             }, { once: true });
@@ -5661,9 +5493,8 @@ function findParamControl(effectName, p) {
         || sliders.find(c => squash(c.sid).endsWith(flat))
         || sliders.find(c => typeof c.setter === 'function' && new RegExp('\\b' + p.v + '\\s*=(?!=)').test(String(c.setter)));
     if (!ctrl) return null;
-    // Some sliders show 10x the real value (setter: v => x = v/10). scale = slider units per real unit.
-    let m = typeof ctrl.setter === 'function' && /=\s*v\s*\/\s*(\d+(?:\.\d+)?)\s*[;}]?\s*$/.exec(String(ctrl.setter).trim());
-    return Object.assign({}, ctrl, { scale: m ? parseFloat(m[1]) : 1 });
+    // Explicit units survive minification. A slider with scale 10 displays tenths.
+    return ctrl;
 }
 
 // ── RECORDING ─────────────────────────────
@@ -5683,6 +5514,10 @@ function recordingSourceReady() {
 
 // opts.inMemory: short takes started by code (a piece), which can't open a save dialog and don't need one
 function startRecording(opts) {
+    if (globalThis.HODLooks?.active) {
+        document.getElementById('studio-keep')?.focus();
+        return;
+    }
     // Guard: a source must be loaded, otherwise videoW/H are undefined and the
     // recording canvas gets a zero/NaN size — producing an invalid capture.
     if (!recordingSourceReady()) {
@@ -5924,7 +5759,12 @@ function keyPressed(event) {
     let e = event instanceof KeyboardEvent ? event : {};
     let tag = document.activeElement.tagName;
 
-    // Spacebar always toggles play/pause regardless of focus — prevent checkboxes/buttons from hijacking it
+    if (document.activeElement.closest('#onboarding-overlay')) return;
+    if (keyCode === ESCAPE && !_helpVisible && !_settingsVisible && window.HODWorkspace?.escape()) return false;
+    if (document.activeElement.closest('#top-bar button') && [13, 32].includes(keyCode)) return;
+    if (document.activeElement.closest('#hod-scenes') &&
+        (document.activeElement.matches('input,select,textarea') || [13,32].includes(keyCode))) return;
+    // Outside the performance controls, space toggles playback.
     if (key === ' ') {
         if (e.preventDefault) e.preventDefault();
         togglePlay();
@@ -6245,7 +6085,7 @@ function keyPressed(event) {
 
 function mouseDragged(evt) {
     let el = evt ? evt.target : document.elementFromPoint(winMouseX, winMouseY);
-    if (el && el.closest('.panel, #timeline-container, .modal-overlay, #settings-overlay, #top-bar')) return;
+    if (el && el.closest('.panel, #hod-scenes, #timeline-container, .modal-overlay, #settings-overlay, #top-bar')) return;
     if (mouseButton === RIGHT && mouseX > 0) {
         let delta = (mouseX - lastX) * 0.2;
         if (currentParam !== 4) {
@@ -6282,7 +6122,7 @@ function mousePressed(evt) {
     // Don't handle clicks that landed on UI elements (buttons, inputs, panels)
     // Use the actual event target or clientX/Y for viewport-correct element detection
     let el = evt ? evt.target : document.elementFromPoint(winMouseX, winMouseY);
-    if (el && el.closest('.panel, #timeline-container, .modal-overlay, #settings-overlay, #top-bar, .drawer-toggle, .panel-overlay')) return;
+    if (el && el.closest('.panel, #hod-scenes, #timeline-container, .modal-overlay, #settings-overlay, #top-bar, .drawer-toggle, .panel-overlay')) return;
     // Only handle canvas clicks — bail if click wasn't on our canvas
     if (el && el.tagName !== 'CANVAS') return;
     if (mouseButton === RIGHT) { lastX = mouseX; return false; }
@@ -6689,11 +6529,18 @@ function _syncProjSize() {
     _projCanvas.style.height = h + 'px';
 }
 
-function closeProjectionWindow() {
-    if (_projWindow && !_projWindow.closed) {
-        _projWindow.close();
+async function closeProjectionWindow() {
+    const target = _projWindow;
+    if (target && !target.closed) {
+        // WebKit can leave the window open if close races fullscreen exit.
+        // The operator can also close or replace the window while we wait.
+        try {
+            const doc = target.document;
+            if (doc.fullscreenElement) await doc.exitFullscreen();
+        } catch (_) { /* Closing is still possible if fullscreen is unavailable. */ }
+        if (!target.closed) target.close();
     }
-    _onProjWindowClosed();
+    if (_projWindow === target) _onProjWindowClosed();
 }
 
 function _onProjWindowClosed() {

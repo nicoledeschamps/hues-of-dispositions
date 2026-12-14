@@ -27,7 +27,7 @@
     function build(host) {
         region = document.createElement('div');
         region.className = 'tl-piece';
-        region.innerHTML = '<div class="tl-piece-bar" title="Drag to choose what goes to your orbit"><span class="tl-piece-label"></span><button type="button" class="tl-piece-rec">● record piece</button></div>';
+        region.innerHTML = '<div class="tl-piece-bar" title="Drag the range to choose where recording starts"><span class="tl-piece-label"></span><button type="button" class="tl-piece-rec">● Record range</button></div>';
         host.appendChild(region);
         const bar = region.querySelector('.tl-piece-bar');
         bar.addEventListener('pointerdown', (e) => {
@@ -55,13 +55,13 @@
         const a = (start - vr.start) / vr.duration * 100, b = (start + len - vr.start) / vr.duration * 100;
         region.hidden = b <= 0 || a >= 100;
         region.style.left = a + '%'; region.style.width = (b - a) + '%';
-        if (!recording) region.querySelector('.tl-piece-label').textContent = `your piece · ${fmt(len)}s`;
+        if (!recording) region.querySelector('.tl-piece-label').textContent = `Range · ${fmt(len)}s`;
     }
 
     function note(text) { const n = document.getElementById('orbit-add-note'); if (n) n.textContent = text; }
 
     function recordPiece() {
-        if (recording || !ready()) return;
+        if (recording || !ready() || root.HODLooks?.active || (typeof recordingPending !== "undefined" && recordingPending)) return;
         if (typeof isRecording !== 'undefined' && isRecording) { note('a recording is already running'); return; }
         const len = length(), from = start;
         recording = true; region.classList.add('is-recording');
@@ -83,8 +83,18 @@
             if (begun) return; begun = true;
             alignSong();
             startRecording({ inMemory: true });   // pieces are short (under 80 MB): no save dialog mid-piece
+            const take = mediaRecorder;
             const began = performance.now();
             const tick = () => {
+                // Stop only our own take. A manual stop or a replaced source
+                // must not let the old timer interrupt the next recording.
+                if (!isRecording || !videoEl?.elt || mediaRecorder !== take) {
+                    recording = false;
+                    region.classList.remove('is-recording');
+                    btn.disabled = false;
+                    place();
+                    return;
+                }
                 const byVideo = videoEl.elt.currentTime - from;
                 const byClock = (performance.now() - began) / 1000;
                 // video time is the truth; the clock is a backstop if the video stalls or loops
@@ -93,7 +103,7 @@
                 if (done >= len) {
                     stopRecording();
                     recording = false; region.classList.remove('is-recording'); btn.disabled = false;
-                    label.textContent = `your piece · ${fmt(len)}s`;
+                    label.textContent = `Range · ${fmt(len)}s`;
                     note('piece recorded · add it to your orbit');
                     const exp = document.querySelector('.section-tab[data-section="export"]'); if (exp && !exp.classList.contains('active')) exp.click();
                     return;

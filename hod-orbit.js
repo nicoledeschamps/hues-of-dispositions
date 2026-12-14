@@ -80,7 +80,11 @@
       '</div>' +
       '<p id="orbit-add-note" style="margin:8px 0 0;font-size:10px;line-height:1.5;color:#a9afb7;text-transform:none">' +
         (orbit ? 'record, then add it · it lands on your orbit page as a piece' : 'opens from orbit studio · records you add land on your orbit page') + '</p>';
-    save.insertAdjacentElement('afterend', box);
+    // Leave the same space and order for recording, output and projection
+    // in the local editor and in the same-origin Orbit frame.
+    const panel = $('studio-export');
+    if (panel) panel.append(box);
+    else save.insertAdjacentElement('afterend', box);
     $('orbit-add-btn').onclick = add;
     box.querySelectorAll('[data-who]').forEach((b) => { b.onclick = () => setWho(b.dataset.who); });
     setWho('friends');

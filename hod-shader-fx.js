@@ -1851,6 +1851,21 @@ class ShaderFXPipeline {
         gl.bindVertexArray(null);
     }
 
+    // Keep the rendered pixels on the GPU. The current write buffer is
+    // always distinct from the input, even for the last pass in a stack.
+    // Reuse the real result as history instead of sampling the prior layer.
+    _commitHistory(targetFBO, historyFBO) {
+        const gl = this.gl;
+        gl.bindFramebuffer(gl.READ_FRAMEBUFFER, this.framebuffers[this._pingPongIdx]);
+        for (const destination of targetFBO ? [historyFBO] : [historyFBO, null]) {
+            gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, destination);
+            gl.blitFramebuffer(0, 0, this.width, this.height, 0, 0, this.width, this.height,
+                gl.COLOR_BUFFER_BIT, gl.NEAREST);
+        }
+        gl.bindFramebuffer(gl.FRAMEBUFFER, targetFBO);
+        gl.activeTexture(gl.TEXTURE0);
+    }
+
     _renderDatamosh(inputTexture, targetFBO, opacity) {
         const gl = this.gl;
         const entry = this.programs.get('datamosh');
@@ -1874,7 +1889,7 @@ class ShaderFXPipeline {
         }
 
         // Render datamosh: current (TEXTURE0) + history (TEXTURE1)
-        gl.bindFramebuffer(gl.FRAMEBUFFER, targetFBO);
+        gl.bindFramebuffer(gl.FRAMEBUFFER, targetFBO || this.framebuffers[this._pingPongIdx]);
         gl.viewport(0, 0, this.width, this.height);
         gl.useProgram(entry.program);
 
@@ -1890,49 +1905,11 @@ class ShaderFXPipeline {
         if (entry.uniforms['u_time']) gl.uniform1f(entry.uniforms['u_time'].location, performance.now() / 1000.0);
         if (entry.uniforms['u_opacity']) gl.uniform1f(entry.uniforms['u_opacity'].location, opacity);
 
-        // Sync datamosh params
-        if (SHADER_EFFECT_REGISTRY['datamosh']) SHADER_EFFECT_REGISTRY['datamosh'].sync();
-
         gl.bindVertexArray(this.quadVAO);
         gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
         gl.bindVertexArray(null);
 
-        // Write-back: copy result to history FBO for next frame
-        // Read from targetFBO's texture (or from screen if targetFBO is null)
-        const resultTexture = targetFBO ? this.fbTextures[this._pingPongIdx] : null;
-        if (resultTexture) {
-            const pt = this.programs.get('passthrough');
-            if (pt) {
-                gl.bindFramebuffer(gl.FRAMEBUFFER, this._historyFBO);
-                gl.viewport(0, 0, this.width, this.height);
-                gl.useProgram(pt.program);
-                gl.activeTexture(gl.TEXTURE0);
-                gl.bindTexture(gl.TEXTURE_2D, resultTexture);
-                if (pt.uniforms['u_texture']) gl.uniform1i(pt.uniforms['u_texture'].location, 0);
-                gl.bindVertexArray(this.quadVAO);
-                gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
-                gl.bindVertexArray(null);
-            }
-        } else {
-            // Last in chain — read back from canvas via readPixels + texImage2D
-            // More efficient: just copy the input blended result before final output
-            // For simplicity, copy input (pre-datamosh) as approximation for history
-            const pt = this.programs.get('passthrough');
-            if (pt) {
-                gl.bindFramebuffer(gl.FRAMEBUFFER, this._historyFBO);
-                gl.viewport(0, 0, this.width, this.height);
-                gl.useProgram(pt.program);
-                gl.activeTexture(gl.TEXTURE0);
-                gl.bindTexture(gl.TEXTURE_2D, inputTexture);
-                if (pt.uniforms['u_texture']) gl.uniform1i(pt.uniforms['u_texture'].location, 0);
-                gl.bindVertexArray(this.quadVAO);
-                gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
-                gl.bindVertexArray(null);
-            }
-        }
-
-        // Reset active texture to TEXTURE0
-        gl.activeTexture(gl.TEXTURE0);
+        this._commitHistory(targetFBO, this._historyFBO);
     }
 
     // ── Generic persistent FBO for feedback/timewarp/freeze ──
@@ -1975,18 +1952,7 @@ class ShaderFXPipeline {
             persist.valid = true;
         }
 
-        // When rendering to screen (targetFBO=null), render to a temp FBO first
-        // so we can write-back the actual result to the persistent FBO
-        const renderToScreen = !targetFBO;
-        let renderTarget = targetFBO;
-        if (renderToScreen) {
-            // Use the opposite ping-pong FBO as a temp target
-            const tempIdx = 1 - this._pingPongIdx;
-            renderTarget = this.framebuffers[tempIdx];
-        }
-
-        // Render: current (TEXTURE0) + history (TEXTURE1)
-        gl.bindFramebuffer(gl.FRAMEBUFFER, renderTarget);
+        gl.bindFramebuffer(gl.FRAMEBUFFER, targetFBO || this.framebuffers[this._pingPongIdx]);
         gl.viewport(0, 0, this.width, this.height);
         gl.useProgram(entry.program);
 
@@ -2002,45 +1968,12 @@ class ShaderFXPipeline {
         if (entry.uniforms['u_time']) gl.uniform1f(entry.uniforms['u_time'].location, performance.now() / 1000.0);
         if (entry.uniforms['u_opacity']) gl.uniform1f(entry.uniforms['u_opacity'].location, opacity);
 
-        // Sync effect-specific params
-        if (SHADER_EFFECT_REGISTRY[effectName]) SHADER_EFFECT_REGISTRY[effectName].sync();
-
+        // The caller already synced the uniforms. A second sync advances
+        // Freeze twice in one draw and can skip its capture frame entirely.
         gl.bindVertexArray(this.quadVAO);
         gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
         gl.bindVertexArray(null);
-
-        // Write-back: copy actual result to persistent FBO for next frame
-        const tempIdx = renderToScreen ? (1 - this._pingPongIdx) : this._pingPongIdx;
-        const resultTexture = this.fbTextures[tempIdx];
-        const pt = this.programs.get('passthrough');
-        if (pt) {
-            gl.bindFramebuffer(gl.FRAMEBUFFER, persist.fbo);
-            gl.viewport(0, 0, this.width, this.height);
-            gl.useProgram(pt.program);
-            gl.activeTexture(gl.TEXTURE0);
-            gl.bindTexture(gl.TEXTURE_2D, resultTexture);
-            if (pt.uniforms['u_texture']) gl.uniform1i(pt.uniforms['u_texture'].location, 0);
-            gl.bindVertexArray(this.quadVAO);
-            gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
-            gl.bindVertexArray(null);
-        }
-
-        // If rendering to screen, blit the temp FBO result to screen now
-        if (renderToScreen) {
-            gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-            gl.viewport(0, 0, this.width, this.height);
-            if (pt) {
-                gl.useProgram(pt.program);
-                gl.activeTexture(gl.TEXTURE0);
-                gl.bindTexture(gl.TEXTURE_2D, resultTexture);
-                if (pt.uniforms['u_texture']) gl.uniform1i(pt.uniforms['u_texture'].location, 0);
-                gl.bindVertexArray(this.quadVAO);
-                gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
-                gl.bindVertexArray(null);
-            }
-        }
-
-        gl.activeTexture(gl.TEXTURE0);
+        this._commitHistory(targetFBO, persist.fbo);
     }
 
     // The video's place in the canvas as texture coords [x, y-from-bottom, w, h] (the source is uploaded
@@ -2062,6 +1995,7 @@ class ShaderFXPipeline {
 
         this._videoRect = this._computeVideoRect();
 
+        gl.activeTexture(gl.TEXTURE0);
         gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, true);
         gl.bindTexture(gl.TEXTURE_2D, this.sourceTexture);
         gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, sourceCanvas);
@@ -2127,7 +2061,11 @@ class ShaderFXPipeline {
                     }
                     continue;
                 }
-                const blendTarget = isLast ? null : this.framebuffers[blendIdx];
+                // A middle blend reads the unmodified layer as well as its
+                // effect. Never draw back into either of those two textures.
+                const scratch = !isLast && preEffectTexture === this.fbTextures[blendIdx]
+                    ? this._getPersistFBO('blendScratch') : null;
+                const blendTarget = isLast ? null : (scratch?.fbo || this.framebuffers[blendIdx]);
                 gl.bindFramebuffer(gl.FRAMEBUFFER, blendTarget);
                 gl.viewport(0, 0, this.width, this.height);
                 gl.useProgram(blendEntry.program);
@@ -2148,7 +2086,7 @@ class ShaderFXPipeline {
                 gl.bindVertexArray(null);
 
                 if (!isLast) {
-                    inputTexture = this.fbTextures[blendIdx];
+                    inputTexture = scratch?.texture || this.fbTextures[blendIdx];
                     // pingPongIdx stays same (we used both buffers, result in blendIdx)
                     this._pingPongIdx = 1 - blendIdx;
                 }
@@ -2540,6 +2478,17 @@ function hasShaderVersion(name) {
 const shaderFX = new ShaderFXPipeline();
 window.shaderFX = shaderFX;
 
+// A history effect must start with the new shot. Never reuse an image
+// from the previous file, webcam or position on the timeline.
+function resetShaderHistory() {
+    // Automata and Pixel Flow keep equivalent history on the CPU.
+    _caBuffer = null;
+    _flowBuffer = null;
+    shaderFX._historyValid = false;
+    for (const entry of shaderFX._persistFBOs.values()) entry.valid = false;
+    _freezeCounter = 0;
+}
+
 function initShaderFX() {
     if (typeof p5Canvas === 'undefined' || !p5Canvas) {
         console.warn('[ShaderFX] p5Canvas not available — deferring init');
@@ -2555,9 +2504,11 @@ function initShaderFX() {
 }
 
 function processShaderFX() {
+    if (globalThis.HODLooks?.active) return;
     if (typeof HODPatch !== 'undefined' && HODPatch.isActive()) return;
-    // Lazy init: if pipeline failed at setup() time, retry now
-    if (!shaderFX.ready && !shaderFX.gl && typeof p5Canvas !== 'undefined' && p5Canvas) {
+    // Retry a deferred setup, but do not allocate a new canvas every frame
+    // on a browser without WebGL 2. Context restoration has its own handler.
+    if (!shaderFX.ready && !shaderFX.glCanvas && typeof p5Canvas !== 'undefined' && p5Canvas) {
         initShaderFX();
     }
     if (!shaderFX.ready || !shaderFX.enabled) return;

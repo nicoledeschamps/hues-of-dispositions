@@ -87,6 +87,7 @@ function _fxActive(name) {
 }
 
 function applyActiveEffects() {
+    if (globalThis.HODLooks?.active) { HODLooks.draw(); return; }
     if (typeof HODPatch !== 'undefined' && HODPatch.isActive()) { HODPatch.render(); return; }
     if (!masterFxEnabled || activeEffects.size === 0) return;
     // Adaptive quality: skip all CPU effects on mobile when performance is low
@@ -106,6 +107,33 @@ function applyActiveEffects() {
     }
 
     try {
+        withVisibleFxBounds(drawCpuLayer);
+    } finally {
+        _cpuOnlyEffects = null;
+    }
+}
+
+// A zoomed video extends past the frame. CPU filters use these bounds as
+// typed-array indexes, so give them only the part backed by real pixels.
+// Restore the original projection for shaders, tracking and recording.
+function withVisibleFxBounds(drawLayer) {
+    if (videoX >= 0 && videoY >= 0 && videoX + videoW <= width && videoY + videoH <= height) {
+        drawLayer();
+        return;
+    }
+    const x = videoX, y = videoY, w = videoW, h = videoH;
+    try {
+        videoX = Math.max(0, x);
+        videoY = Math.max(0, y);
+        videoW = Math.min(width, x + w) - videoX;
+        videoH = Math.min(height, y + h) - videoY;
+        if (videoW >= 1 && videoH >= 1) drawLayer();
+    } finally {
+        videoX = x; videoY = y; videoW = w; videoH = h;
+    }
+}
+
+function drawCpuLayer() {
     let hasPixel = EFFECT_TYPES.pixel.some(e => _fxActive(e));
     let hasHybrid = EFFECT_TYPES.hybrid.some(e => _fxActive(e));
 
@@ -185,29 +213,17 @@ function applyActiveEffects() {
     if (_fxActive('slidestretch')) applySlideStretch();
     if (_fxActive('cornerpin')) applyCornerPin();
     if (_fxActive('particlesphere')) applyParticleSphere();
-
-    } finally {
-    _cpuOnlyEffects = null;
-    }
 }
 
-// Apply a single named effect (used by split view dual FX)
+// Timeline and Patch can interleave CPU and shader effects. Hybrid effects
+// read pixels then draw on the canvas. A later updatePixels would erase them.
 function applySingleEffect(name) {
-    if (!name || !EFFECT_FN_MAP[name]) return;
-    let isPixel = EFFECT_TYPES.pixel.includes(name);
-    let isHybrid = EFFECT_TYPES.hybrid.includes(name);
-    if (isPixel) {
-        loadPixels();
-        EFFECT_FN_MAP[name]();
-        updatePixels();
-    } else if (isHybrid) {
-        loadPixels();
-        EFFECT_FN_MAP[name]();
-        // No updatePixels — hybrid effects draw shapes directly
-    } else {
-        // Draw-only effects
-        EFFECT_FN_MAP[name]();
-    }
+    const fn = EFFECT_FN_MAP[name];
+    if (typeof fn !== 'function') return;
+    const pixel = EFFECT_TYPES.pixel.includes(name);
+    if (pixel || EFFECT_TYPES.hybrid.includes(name)) loadPixels();
+    withVisibleFxBounds(fn);
+    if (pixel) updatePixels();
 }
 
 // ---------------------------------------------------------------------------
@@ -466,23 +482,13 @@ function applyPixelSort() {
 
 // ASCII effect: cached offscreen rendering — only re-renders every 3 frames
 let _asciiCache = null;
-let _asciiCacheFrame = -1;
-let _asciiCacheKey = '';
 
 function applyASCII() {
     let chars = ASCII_CHARSETS[asciiCharSet] || ASCII_CHARSETS.classic;
     if (asciiInvert) chars = chars.split('').reverse().join('');
 
-    // Cache key: invalidate when settings change
-    let cacheKey = asciiCharSet + '|' + asciiInvert + '|' + asciiColorMode + '|' + asciiCellSize + '|' + Math.round(videoW);
-
-    // Reuse cached render for 3 frames
-    if (_asciiCache && frameCount - _asciiCacheFrame < 3 && _asciiCacheKey === cacheKey) {
-        let ctx = drawingContext;
-        ctx.drawImage(_asciiCache, videoX, videoY, videoW, videoH);
-        return;
-    }
-
+    // Read the current composition, including upstream effects in Patch,
+    // the camera mirror and crop. An unchanged raw clip can have a new look.
     // Sample from video via small offscreen canvas (NOT loadPixels)
     let cellSz = asciiCellSize;
     let cols = Math.min(Math.floor(videoW / cellSz), 200);
@@ -498,17 +504,21 @@ function applyASCII() {
         grid.width = cols; grid.height = rows;
     }
     let gctx = grid.getContext('2d', { willReadFrequently: true });
-    gctx.drawImage(videoEl.elt || videoEl, 0, 0, videoEl.width || videoW, videoEl.height || videoH, 0, 0, cols, rows);
+    const density = pixelDensity();
+    gctx.clearRect(0, 0, cols, rows);
+    gctx.drawImage(p5Canvas, videoX * density, videoY * density, videoW * density, videoH * density, 0, 0, cols, rows);
     let sData = gctx.getImageData(0, 0, cols, rows).data;
 
     // Render ASCII to offscreen cache canvas
-    _asciiCache.width = Math.round(videoW);
-    _asciiCache.height = Math.round(videoH);
+    // The capped grid must still cover a 4K frame at the smallest cell size.
+    const stepX = videoW / cols, stepY = videoH / rows;
+    if (_asciiCache.width !== Math.round(videoW)) _asciiCache.width = Math.round(videoW);
+    if (_asciiCache.height !== Math.round(videoH)) _asciiCache.height = Math.round(videoH);
     let actx = _asciiCache.getContext('2d');
     actx.fillStyle = '#000';
     actx.fillRect(0, 0, _asciiCache.width, _asciiCache.height);
 
-    let fontSize = cellSz * 1.2;
+    let fontSize = Math.min(stepX, stepY) * 1.2;
     actx.font = fontSize + 'px Courier New';
     actx.textAlign = 'left';
     actx.textBaseline = 'top';
@@ -540,12 +550,9 @@ function applyASCII() {
                 fill = 'rgb(' + v + ',' + v + ',' + v + ')';
             }
             if (fill !== lastFill) { actx.fillStyle = fill; lastFill = fill; }
-            actx.fillText(ch, c * cellSz, r * cellSz);
+            actx.fillText(ch, c * stepX, r * stepY);
         }
     }
-
-    _asciiCacheFrame = frameCount;
-    _asciiCacheKey = cacheKey;
 
     // Draw cached result to main canvas
     let ctx = drawingContext;
@@ -2179,53 +2186,41 @@ function resetEffect(effectName) {
     syncFxControlsForEffect(effectName);
 }
 
+// Only a direct edit, reset, or preset should replace a sync baseline.
+// Read back the setter's result so sliders in tenths keep their real units.
+function rememberFxEdit(effectName, sliderId) {
+    for (const cfg of [fxAudioSync[effectName], fxHandsSync[effectName]]) {
+        if (cfg?._baseValue == null) continue;
+        const param = FX_PARAM_MAP[effectName]?.[cfg.paramIndex];
+        if (!param || (sliderId && findParamControl(effectName, param)?.sid !== sliderId)) continue;
+        cfg._baseValue = param.g();
+    }
+}
+
 function syncFxControlsForEffect(effectName) {
+    rememberFxEdit(effectName);
     let group = document.getElementById('fx-params-' + effectName);
     if (!group) return;
-    let params = FX_PARAM_MAP[effectName];
-    if (!params) return;
-    params.forEach(p => {
-        let val = p.g();
-        // Sync sliders
-        group.querySelectorAll('input[type="range"]').forEach(sl => {
-            if (sl.id && sl.id.includes(p.v.replace(/([A-Z])/g, '-$1').toLowerCase().replace(/^-/, ''))) {
-                sl.value = val;
+    // Address each declared control directly. A generic checkbox search also
+    // changed the audio and gesture switches when an effect was reset.
+    for (const control of FX_UI_CONFIG[effectName]?.controls || []) {
+        const value = globalThis.HODPatch?.controlValue(effectName, control);
+        if (value === undefined) continue;
+        const node = document.getElementById(control.sid || control.cid || control.tid);
+        if (!node) continue;
+        if (control.type === 'toggle') node.checked = !!value;
+        else if (control.type === 'selector' || control.type === 'shape') {
+            for (const button of node.querySelectorAll('[data-value]')) {
+                button.classList.toggle('active', button.dataset.value === String(value));
             }
-        });
-        // Sync number inputs
-        group.querySelectorAll('input[type="number"]').forEach(inp => {
-            if (inp.id && inp.id.includes(p.v.replace(/([A-Z])/g, '-$1').toLowerCase().replace(/^-/, ''))) {
-                inp.value = val;
-            }
-        });
-        // Sync color pickers
-        group.querySelectorAll('input[type="color"]').forEach(cp => {
-            if (cp.id && cp.id.includes(p.v.replace(/([A-Z])/g, '-$1').toLowerCase().replace(/^-/, ''))) {
-                cp.value = val;
-            }
-        });
-        // Sync hex inputs
-        group.querySelectorAll('.fx-hex-input').forEach(hi => {
-            if (hi.id && hi.id.includes(p.v.replace(/([A-Z])/g, '-$1').toLowerCase().replace(/^-/, ''))) {
-                hi.value = val;
-            }
-        });
-        // Sync selector buttons
-        if (typeof val === 'string' && !val.startsWith('#')) {
-            group.querySelectorAll('.selector-btn, .fx-shape-btn').forEach(btn => {
-                if (btn.parentElement && btn.dataset.value === val) {
-                    btn.parentElement.querySelectorAll('.selector-btn, .fx-shape-btn').forEach(b => b.classList.remove('active'));
-                    btn.classList.add('active');
-                }
-            });
+        } else if (control.type === 'slider' || control.type === 'color') {
+            const raw = control.scale ? value * control.scale : value;
+            node.style.removeProperty('--fx-live');
+            node.value = raw;
+            const paired = document.getElementById(control.vid || control.hid);
+            if (paired) paired.value = raw;
         }
-        // Sync toggle switches
-        if (typeof val === 'boolean') {
-            group.querySelectorAll('input[type="checkbox"]').forEach(cb => {
-                cb.checked = val;
-            });
-        }
-    });
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -2334,6 +2329,15 @@ function buildFxPanel() {
         let card = document.createElement('div');
         card.className = 'fx-card';
         card.dataset.effect = effectName;
+        card.tabIndex = 0;
+        card.setAttribute('role', 'button');
+        card.setAttribute('aria-label', cfg.label);
+        card.addEventListener('keydown', e => {
+            if (e.key !== 'Enter' && e.key !== ' ') return;
+            e.preventDefault();
+            e.stopPropagation();
+            card.click();
+        });
         card.dataset.cat = FX_CATEGORIES[effectName];
         var catColor = FX_CAT_COLORS[FX_CATEGORIES[effectName]];
         card.style.setProperty('--cat-color', catColor);
@@ -2372,7 +2376,13 @@ function buildFxPanel() {
             toggleFxFavorite(effectName);
         });
         card.appendChild(star);
-        card.addEventListener('click', () => selectFxEffect(effectName));
+        card.addEventListener('mousedown', e => {
+            if (e.button !== 0 || e.target.closest('.fx-fav') || card.hasAttribute('aria-disabled') ||
+                ui.tlContainer.classList.contains('hidden')) return;
+            fxDragState = { effect: effectName, cat: FX_CATEGORIES[effectName],
+                startX: e.clientX, startY: e.clientY, dragging: false, origin: card };
+        });
+        card.addEventListener('click', () => selectFxEffect(effectName, { edit: true }));
         cardGrid.appendChild(card);
     }
     buildFxFavoritesRow();
@@ -2536,7 +2546,7 @@ function buildFxPanel() {
                     let setStr = ctrl.setter.toString();
                     let m = setStr.match(/=>(\w+)=/);
                     if (m && FX_DEFAULTS[effectName][m[1]] !== undefined) {
-                        initVal = FX_DEFAULTS[effectName][m[1]];
+                        initVal = FX_DEFAULTS[effectName][m[1]] * (ctrl.scale || 1);
                     }
                 }
                 rangeInput.value = initVal;
@@ -2744,11 +2754,13 @@ function switchFxCategory(cat) {
     updateCardHighlights();
 }
 
-function selectFxEffect(name) {
+function selectFxEffect(name, options = {}) {
     // Click again on active+viewed effect → deselect (toggle off)
-    if (name === currentViewedEffect && activeEffects.has(name)) {
+    if (!options.edit && name === currentViewedEffect && activeEffects.has(name)) {
         activeEffects.delete(name);
+        hiddenEffects.delete(name);
         currentViewedEffect = null;
+        window.HODWorkspace?.browse();
         hideFxParams();
         updateFxOnButton();
         updateCardHighlights();
@@ -2766,6 +2778,8 @@ function selectFxEffect(name) {
     // Switch to the correct category if needed
     let cat = FX_CATEGORIES[name];
     if (cat && cat !== currentFxCat) switchFxCategory(cat);
+    globalThis.HODLooks?.prepare(name);
+    window.HODWorkspace?.tune(name);
     // Auto-activate on select (click-to-apply)
     if (!activeEffects.has(name)) activeEffects.add(name);
     showFxParams(name);
@@ -2903,7 +2917,7 @@ function buildFxFavoritesRow() {
         audioBadge.className = 'fx-audio-badge' + (synced ? ' pulsing' : '');
         audioBadge.textContent = '\u266B';
         card.appendChild(audioBadge);
-        card.addEventListener('click', () => selectFxEffect(name));
+        card.addEventListener('click', () => selectFxEffect(name, { edit: true }));
         row.appendChild(card);
     });
 }
@@ -2977,7 +2991,7 @@ function captureCurrentState() {
         let paramMap = FX_PARAM_MAP[name];
         if (!paramMap) return;
         snapshot[name] = {};
-        paramMap.forEach(p => { snapshot[name][p.v] = p.g(); });
+        paramMap.forEach((p, i) => { snapshot[name][p.v] = HODPatch.baseValue(name, i); });
     });
     return snapshot;
 }
@@ -3187,8 +3201,11 @@ function switchFxView(view) {
     if (!effectsView || !presetsView) return;
     effectsView.style.display = view === 'effects' ? '' : 'none';
     presetsView.style.display = view === 'presets' ? '' : 'none';
+    document.getElementById('fx-frame-view').style.display = view === 'frame' ? '' : 'none';
+    document.getElementById('fx-layers-view').style.display = view === 'layers' ? '' : 'none';
     document.querySelectorAll('.fx-view-btn').forEach(btn => {
         btn.classList.toggle('active', btn.dataset.view === view);
+        btn.setAttribute('aria-selected', String(btn.dataset.view === view));
     });
     if (view === 'presets' && !document.getElementById('fx-preset-grid').children.length) {
         buildPresetPanel();
@@ -3226,12 +3243,8 @@ function buildFxAudioSyncSection(effectName, group) {
     let paramMap = FX_PARAM_MAP[effectName];
     if (!paramMap || paramMap.length === 0) return;
 
-    // Filter to numeric params only
-    let defaults = FX_DEFAULTS[effectName] || {};
-    let numericParams = paramMap.filter((p, i) => {
-        let def = defaults[p.v];
-        return typeof def === 'number' || def === undefined;
-    });
+    // A numeric selector (e.g. slide direction) isn't a continuous slider.
+    let numericParams = paramMap.filter(p => typeof p.g() === 'number' && findParamControl(effectName, p));
     if (numericParams.length === 0) return;
 
     let section = document.createElement('div');
@@ -3447,8 +3460,8 @@ function buildAudioSyncSummaryPanel() {
         disableBtn.textContent = '\u2715'; // ✕
         disableBtn.title = 'Disable audio sync for ' + uiCfg.label;
         disableBtn.addEventListener('click', () => {
+            releaseFxControl(name, cfg);
             cfg.enabled = false;
-            cfg._baseValue = null;
             _saveFxAudioSync();
             syncFxAudioSyncUI(name);
             updateCardHighlights();
@@ -3484,8 +3497,10 @@ function wireFxAudioSyncListeners() {
         if (toggle) {
             toggle.addEventListener('change', () => {
                 let cfg = _ensureFxAudioSync(effectName);
+                releaseFxControl(effectName, cfg);
                 cfg.enabled = toggle.checked;
-                cfg._baseValue = null; // recapture baseline on next frame
+                const target = document.getElementById('fx-async-param-' + effectName);
+                if (target?.selectedIndex >= 0) cfg.paramIndex = Number(target.value);
                 section.classList.toggle('collapsed', !cfg.enabled);
                 let label = section.querySelector('.sync-label');
                 if (label) label.classList.toggle('active', cfg.enabled);
@@ -3515,8 +3530,8 @@ function wireFxAudioSyncListeners() {
         if (paramSel) {
             paramSel.addEventListener('change', () => {
                 let cfg = _ensureFxAudioSync(effectName);
+                releaseFxControl(effectName, cfg);
                 cfg.paramIndex = parseInt(paramSel.value) || 0;
-                cfg._baseValue = null; // recapture on next frame
                 _saveFxAudioSync();
             });
         }
@@ -3568,15 +3583,20 @@ function wireFxAudioSyncListeners() {
 // ---------------------------------------------------------------------------
 function setupFxUIListeners() {
 
-    function wireSlider(sliderId, inputId, setter) {
+    function wireSlider(effectName, sliderId, inputId, setter) {
         let sl = document.getElementById(sliderId);
         let inp = document.getElementById(inputId);
         if (!sl || !inp) return;
-        sl.addEventListener('input', (e) => { let v = parseFloat(e.target.value); setter(v); inp.value = v; });
-        inp.addEventListener('change', (e) => {
-            let v = parseFloat(e.target.value) || 0;
-            v = Math.max(parseFloat(sl.min), Math.min(parseFloat(sl.max), v));
-            setter(v); sl.value = v; e.target.value = v; e.target.blur();
+        const commit = () => {
+            setter(sl.valueAsNumber);
+            inp.value = sl.value;
+            rememberFxEdit(effectName, sliderId);
+        };
+        sl.addEventListener('input', commit);
+        inp.addEventListener('change', () => {
+            if (Number.isFinite(inp.valueAsNumber)) sl.value = inp.value;
+            commit();
+            inp.blur();
         });
         inp.addEventListener('keydown', (e) => { e.stopPropagation(); });
     }
@@ -3633,7 +3653,7 @@ function setupFxUIListeners() {
     for (let [effectName, cfg] of Object.entries(FX_UI_CONFIG)) {
         cfg.controls.forEach(ctrl => {
             if (ctrl.type === 'slider') {
-                wireSlider(ctrl.sid, ctrl.vid, ctrl.setter);
+                wireSlider(effectName, ctrl.sid, ctrl.vid, ctrl.setter);
             } else if (ctrl.type === 'color') {
                 wireColorPicker(ctrl.cid, ctrl.hid, ctrl.setter);
             } else if (ctrl.type === 'selector') {
@@ -3716,15 +3736,32 @@ function setupFxUIListeners() {
             let overTl = e.clientX >= tlRect.left && e.clientX <= tlRect.right &&
                          e.clientY >= tlRect.top - 20 && e.clientY <= tlRect.bottom + 20;
             let tlDur = getTimelineDuration();
+            if (fxDragState.origin) {
+                // A drop over the card itself also sends a click. Ignore that
+                // click so a cancelled drag cannot add a full-length effect.
+                const origin = fxDragState.origin;
+                const suppress = event => { event.preventDefault(); event.stopImmediatePropagation(); };
+                origin.addEventListener('click', suppress, true);
+                setTimeout(() => origin.removeEventListener('click', suppress, true), 0);
+            }
             if (overTl && tlDur > 0) {
                 let ratio = Math.max(0, Math.min(1, (e.clientX - tlRect.left) / tlRect.width));
-                let dropTime = snapToBeat(percentToTime(ratio * 100));
+                let dropTime = Math.max(0, Math.min(tlDur - .1, snapToBeat(percentToTime(ratio * 100), e.altKey)));
                 addTimelineSegmentAt(fxDragState.effect, dropTime);
             }
         } else {
             // Click on drag handle without dragging — no-op (toggle is via ON/OFF btn)
         }
         fxDragState = null;
+    });
+
+    window.addEventListener('blur', () => {
+        if (!fxDragState) return;
+        fxDragState = null;
+        ui.dragGhost.style.display = 'none';
+        (ui.tlTrackInner || ui.tlTrack).classList.remove('drag-over');
+        ui.tlDragHint.classList.remove('drop-active');
+        ui.tlGhost.classList.remove('visible');
     });
 
     // ── RANDOMIZE / RESET BUTTONS ──
@@ -5070,8 +5107,7 @@ function _rebuildActiveEffectsList() {
         btn.addEventListener('click', () => {
             let eff = btn.dataset.effect;
             let cat = FX_CATEGORIES[eff];
-            if (cat) switchFxCategory(cat);
-            selectFxEffect(eff);
+            selectFxEffect(eff, { edit: true });
         });
     });
 

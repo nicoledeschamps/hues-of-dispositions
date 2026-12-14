@@ -1,0 +1,693 @@
+// One secondary video element feeds every window. B is always silent.
+// No remote URLs, frame cache on disk, or automatic camera permission.
+(function () {
+    'use strict';
+    const $ = id => document.getElementById(id);
+    const all = selector => Array.from($('hod-scenes').querySelectorAll(selector));
+    const put = (node, text) => { if (node.textContent !== text) node.textContent = text; };
+    const press = (node, yes) => node.setAttribute('aria-pressed', String(yes));
+    // currentMode and trackedPoints are the editor's single detector and result.
+    // A look changes the original controls. No other layer draws point boxes.
+    const target = { motion: 3, hue: 5, light: 6, dark: 7, edges: 8, vivid: 9,
+        warm: 10, cool: 11, flicker: 12, inverse: 13, mask: 14, eyes: 15, lips: 16,
+        face: 17, background: 19, texture: 20, contrast: 21, fingers: 22 };
+    const modes = Object.fromEntries(Object.entries(target).map(([k, v]) => [v, k]));
+    const player = new HODPointPlayer.Player(stableHash01);
+    const presets = {
+        classic: { source: 'zoom', size: 20, count: 10, tone: 'film', labels: [], border: 'box',
+            ink: '#969696', fit: 'window', blackout: false, lines: 'off', density: true,
+            more: false, pulse: false, rewire: false, trails: false, magnify: 100 },
+        wire: { source: 'none', size: 25, count: 17, tone: 'film', labels: [16], border: 'crossed',
+            ink: '#ffe0ed', fit: 'window', blackout: false, lines: 'chain', density: false,
+            more: false, pulse: false, rewire: true, trails: true, magnify: 100 },
+        windows: { source: 'second', size: 37, count: 15, tone: 'film', labels: [17], border: 'box',
+            ink: '#fff1ee', fit: 'window', blackout: false, lines: 'near', density: false,
+            more: true, pulse: true, rewire: false, trails: false, magnify: 100 },
+        pieces: { source: 'main', size: 58, count: 20, tone: 'print', labels: [16], border: 'none',
+            ink: '#ff907c', fit: 'window', blackout: true, lines: 'near', density: false,
+            more: true, pulse: false, rewire: true, trails: false, magnify: 100 }
+    };
+    const defaults = { look: 'classic', ...presets.classic, mode: 'texture',
+        finger: 0, wander: 0, response: 64 };
+    const storeKey = 'hod-blobs-v2';
+    let cfg = { ...defaults }, selected = true, enabled = false;
+    let error = '', loading = false, revision = 0;
+    let beat = { scale: 1, turn: 0, tail: 0 }, level = 0;
+    const fields = all('#pt-panel [data-opt]');
+    const feed = $('pt-feed'), camera = $('pt-camera');
+    let url = '', stream = null, token = 0, pending = false;
+    let wantPlayback = false, resync = true, activeB = false;
+    const cameraOff = s => s?.getTracks().forEach(t => t.stop());
+    const faces = () => isFaceTrackMode(currentMode);
+    const native = () => selected && enabled;
+    const videoFill = () => cfg.source === 'second' || cfg.source === 'main';
+    const wanted = () => (native() && cfg.source === 'second') ||
+        (typeof handsEnabled !== 'undefined' && handsEnabled && _handFrameMode === 'video');
+    const hands = () => selected && enabled && cfg.mode === 'fingers';
+    const frame = () => ({ x: videoX, y: videoY, w: videoW, h: videoH, mirror: usingWebcam && _currentFacingMode === 'user' });
+    const onVideo = () => feed.readyState >= 2 && feed.videoWidth && !feed.seeking;
+    const file = $('pt-file');
+
+    function describe(text, isError = false) {
+        put($('pt-state'), text);
+        error = isError ? text : '';
+    }
+    function stopCamera() {
+        ++token;
+        pending = loading = false;
+        if (stream) {
+            const old = stream;
+            stream = null;
+            feed.pause();
+            feed.srcObject = null;
+            cameraOff(old);
+            feed.classList.remove('pt-live');
+        }
+        press(camera, false);
+        put(camera, 'Camera');
+        $('pt-stop').hidden = true;
+        wantPlayback = false;
+    }
+    function release() {
+        stopCamera();
+        feed.pause();
+        feed.removeAttribute('src');
+        feed.load();
+        if (url) URL.revokeObjectURL(url);
+        url = '';
+        player.feed = player.original = null;
+        resync = true;
+        loading = false;
+    }
+    async function useClip(clip) {
+        release();
+        const id = token;
+        put($('pt-name'), clip ? clip.name : 'Sample reel');
+        describe('Loading second video…');
+        activeB = true;
+        loading = true;
+        try {
+            // Some static hosts ignore Range requests. Decode the bundled
+            // file locally so a seek never restarts the second picture at 0.
+            if (!clip && !window.HODInsetURL) {
+                const response = await fetch('hues-inset.mp4');
+                if (!response.ok) throw new Error('No sample');
+                clip = new Blob([await response.blob()], { type: 'video/mp4' });
+            }
+            if (id !== token) return;
+            if (clip) url = URL.createObjectURL(clip);
+            feed.muted = true;
+            feed.src = url || window.HODInsetURL;
+        } catch (_) {
+            if (id === token) describe('Sample unavailable. Choose a clip.', true);
+        } finally {
+            if (id === token) loading = false;
+        }
+    }
+    function sample() {
+        if (wanted()) useClip(null);
+        else release();
+    }
+    async function useCamera() {
+        if (stream || pending) { sample(); return; }
+        if (!wanted()) return;
+        if (usingWebcam) { describe('Camera in use. Choose a file for either video.', true); return; }
+        if (!navigator.mediaDevices?.getUserMedia) { describe('Camera unavailable. Choose a clip.', true); return; }
+        const id = ++token;
+        pending = true;
+        put(camera, 'Cancel');
+        describe('Waiting for camera permission…');
+        try {
+            const s = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'user' }, audio: false });
+            if (id !== token || !wanted() || usingWebcam) {
+                cameraOff(s);
+                if (id === token) { stopCamera(); describe('Camera in use. Choose a file for either video.', true); }
+                return;
+            }
+            release();
+            stream = s;
+            feed.srcObject = s;
+            feed.classList.add('pt-live');
+            feed.muted = true;
+            press(camera, true);
+            put(camera, 'Stop');
+            $('pt-stop').hidden = false;
+            put($('pt-name'), 'Live camera');
+            describe('Camera · muted');
+            for (const track of s.getVideoTracks()) track.onended = () => { if (s === stream) sample(); };
+            try { await feed.play(); } catch (_) {
+                if (s === stream) { sample(); describe('Camera did not play. Try again.', true); }
+            }
+        } catch (_) {
+            if (id === token) {
+                stopCamera();
+                describe('Camera unavailable. Check permissions or choose a clip.', true);
+            }
+        }
+    }
+    function availability() {
+        activeB = wanted();
+        file.disabled = $('pt-sample').disabled = !activeB;
+        if (!activeB) {
+            if (stream || pending || loading) release();
+            feed.pause();
+            wantPlayback = false;
+            resync = true;
+        } else if (!loading && !stream && !pending && !feed.getAttribute('src')) useClip(null);
+        if (enabled && selected) {
+            if (hands() && !window.mpHandLandmarkerReady) window.initHandLandmarkerLazy?.();
+            if (faces() && !window.mpFaceLandmarkerReady) window.initFaceLandmarkerLazy?.();
+        }
+    }
+    // Seek both files by media time, including paused scrubs and unequal loops.
+    // During uninterrupted playback each media element uses its own decoder.
+    function transport(source, running, cameraA) {
+        if (!activeB) return;
+        if (cameraA && (stream || pending)) { sample(); return; }
+        if (stream) return;
+        if (!source || source.readyState < 2 || source.ended) {
+            if (!feed.paused) feed.pause();
+            wantPlayback = false; resync = true; return;
+        }
+        const dur = feed.duration;
+        if (!Number.isFinite(dur) || dur <= 0 || feed.error) return;
+        const t = Math.max(0, source.currentTime) % dur;
+        const diff = Math.abs(feed.currentTime - t);
+        const d = t - feed.currentTime;
+        const drift = d > dur / 2 ? d - dur : d < -dur / 2 ? d + dur : d;
+        const speed = cameraA ? 1 : source.playbackRate;
+        // Trim small timing errors gradually. Several consecutive seeks can
+        // otherwise starve the decoder when playback runs under load.
+        const trim = running && Math.abs(drift) > .018 ? Math.min(.12, Math.max(-.12, drift * 2)) : 0;
+        const rate = Math.max(.25, Math.min(4, speed + Math.round(trim * 100) / 100));
+        if (Math.abs(feed.playbackRate - rate) > .005) feed.playbackRate = rate;
+        if (!feed.seeking && (resync || Math.abs(drift) > (running ? .16 : .023))) {
+            resync = false;
+            if (diff > .012) feed.currentTime = t;
+        }
+        if (running && !source.seeking) {
+            if (!wantPlayback) {
+                wantPlayback = true;
+                const id = token;
+                feed.play().catch(() => {
+                    if (id === token && wantPlayback && feed.paused) {
+                        describe('Press play again to start both videos.', true);
+                    }
+                });
+            }
+        } else {
+            if (!feed.paused) feed.pause();
+            wantPlayback = false;
+        }
+    }
+    feed.addEventListener('loadeddata', () => {
+        if (!error && !stream && !pending && feed.getAttribute('src')) describe(usingWebcam ? 'Muted · loops with camera' : 'Muted · follows playback');
+    });
+    feed.addEventListener('error', () => {
+        if (!stream && feed.getAttribute('src') && feed.error) {
+            describe('Could not play this clip. Try MP4 or Sample.', true);
+            player.feed = player.original = null;
+        }
+    });
+    file.addEventListener('change', () => {
+        const clip = file.files?.[0]; file.value = '';
+        if (!clip || !wanted()) return;
+        if (clip.type && !clip.type.startsWith('video/')) {
+            describe('Choose a video file.', true); return;
+        }
+        useClip(clip);
+    });
+    camera.onclick = useCamera;
+    $('pt-sample').onclick = sample;
+    $('pt-stop').onclick = sample;
+    $('scene-camera').addEventListener('click', () => {
+        if (stream || pending) sample();
+    }, true);
+    window.addEventListener('pagehide', release);
+    window.addEventListener('pageshow', e => { if (e.persisted) availability(); });
+
+    const tagButton = $('viz-buttons').querySelector('[data-value="8"]');
+    const tagKeys = ['brand', 'name', 'material', 'size', 'price'];
+    const tag = { size: 18, background: false };
+    function tagSize(value) {
+        const n = Number(value);
+        if (!Number.isFinite(n)) return;
+        tag.size = Math.min(120, Math.max(8, Math.round(n)));
+        $('bt-tag-size').value = $('bt-tag-number').value = tag.size;
+    }
+    function restoreTag(settings) {
+        for (const key of tagKeys) {
+            const field = $('product-' + key);
+            const value = settings?.[key];
+            field.value = productInfo[key] = typeof value === 'string' ? value.slice(0, field.maxLength) : '';
+        }
+        tagSize(typeof settings?.pixels === 'number' ? settings.pixels : 18);
+        $('bt-tag-back').checked = tag.background = settings?.background === true;
+    }
+    $('bt-tag-size').oninput = e => tagSize(e.target.value);
+    $('bt-tag-number').oninput = e => {
+        const n = e.target.valueAsNumber;
+        if (n >= 8 && n <= 120) tagSize(n);
+    };
+    $('bt-tag-number').onchange = e => tagSize(e.target.value || tag.size);
+    $('bt-tag-back').onchange = e => { tag.background = e.target.checked; };
+    tagButton.addEventListener('click', () => {
+        requestAnimationFrame(() => {
+            if (!activeVizModes.has(8)) return;
+            $('product-name').focus({ preventScroll: true });
+            $('product-info-group').scrollIntoView({ block: 'nearest' });
+        });
+    });
+
+    function snapshot() {
+        const savedTag = activeVizModes.has(8) ? { ...productInfo, pixels: tag.size, background: tag.background } : undefined;
+        return { ...cfg, tag: savedTag, count: paramBaseline[0], size: paramBaseline[4],
+            color: $('custom-color-picker').value, params: [...paramBaseline],
+            border: blobStyle, labels: [...activeVizModes].filter(n => n !== 10 && n !== 12),
+            lines: showLines ? connectionMode : 'off', ink: trackBoxColor,
+            stroke: trackBoxWeight, wireInk: lineColor, wireWeight: lineWeight,
+            dashed: lineDashed, straight: lineStraight, lens: vizZoomLevel, colorBox: vizZoomBox };
+    }
+    function getSaved() {
+        try {
+            const saved = JSON.parse(localStorage.getItem(storeKey));
+            if (!saved || !Object.hasOwn(presets, saved.look) || !Object.hasOwn(target, saved.mode)) return null;
+            for (const el of fields) {
+                const key = el.dataset.opt, value = saved[key];
+                if (typeof value !== typeof defaults[key]) return null;
+                if (el.options && ![...el.options].some(o => o.value === String(value))) return null;
+                if (el.type === 'range' && (!Number.isFinite(value) || value < +el.min || value > +el.max)) return null;
+            }
+            const member = (name, v) => all('#' + name + ' [data-value]').some(b => b.dataset.value === String(v));
+            if (!member('blob-style-buttons-main', saved.border) ||
+                (saved.lines !== 'off' && !member('track-linemode-buttons', saved.lines))) return null;
+            if (!Array.isArray(saved.labels) || !saved.labels.every(n => Number.isInteger(n) && member('viz-buttons', n))) return null;
+            if (![saved.ink, saved.wireInk, saved.color].every(v => typeof v === 'string' && /^#[0-9a-f]{6}$/i.test(v))) return null;
+            if (!Array.isArray(saved.params) || saved.params.length !== 8 ||
+                !saved.params.every(n => Number.isFinite(n) && n >= 0 && n <= 100)) return null;
+            if (![saved.straight, saved.dashed, saved.colorBox].every(v => typeof v === 'boolean')) return null;
+            for (const [n, lo, hi] of [[saved.stroke, .2, 8], [saved.wireWeight, .5, 8], [saved.lens, -8, 8]]) {
+                if (!Number.isFinite(n) || n < lo || n > hi) return null;
+            }
+            return saved;
+        } catch (_) { return null; }
+    }
+    function parameter(index, value) {
+        if (!Number.isFinite(value)) return;
+        paramBaseline[index] = paramValues[index] = value;
+        if (ui.sliders[index]) ui.sliders[index].value = value;
+        if (ui.inputs[index]) ui.inputs[index].value = value;
+    }
+    function reflectStyle() {
+        const group = (id, val) => {
+            for (const btn of all('#' + id + ' [data-value]')) {
+                const on = btn.dataset.value === val;
+                btn.classList.toggle('active', on);
+                press(btn, on);
+            }
+        };
+        group('blob-style-buttons-main', blobStyle);
+        group('track-line-buttons', showLines ? 'on' : 'off');
+        group('track-linemode-buttons', connectionMode);
+        group('track-linestyle-buttons', lineStraight ? 'straight' : 'curved');
+        group('viz-zoom-box-buttons', vizZoomBox ? 'on' : 'off');
+        $('track-line-options').style.display = showLines ? '' : 'none';
+        $('track-line-dashed').checked = lineDashed;
+        $('product-info-group').style.display = activeVizModes.has(8) ? '' : 'none';
+        tagButton.setAttribute('aria-expanded', String(activeVizModes.has(8)));
+        $('slider-viz-zoom').value = vizZoomLevel;
+        $('viz-zoom-val').textContent = vizZoomLevel === 0 ? '1:1' : Math.abs(vizZoomLevel).toFixed(1) + '×' + (vizZoomLevel < 0 ? ' wide' : '');
+        for (const [value, ids] of [
+            [trackBoxColor, ['track-box-color', 'trackbox-color-picker', 'trackbox-color-hex']],
+            [trackBoxWeight, ['slider-track-weight', 'val-track-weight', 'slider-box-weight', 'val-box-weight']],
+            [paramBaseline[3], ['slider-track-curve', 'val-track-curve']],
+            [lineColor, ['track-line-color-picker', 'track-line-color-hex']],
+            [lineWeight, ['slider-track-line-weight', 'val-track-line-weight']]
+        ]) {
+            for (const id of ids) if ($(id) && $(id) !== document.activeElement) $(id).value = value;
+        }
+        for (const btn of all('#viz-buttons [data-value]')) {
+            const n = Number(btn.dataset.value);
+            const on = n === 7 ? ![...activeVizModes].some(v => v !== 10 && v !== 12) : activeVizModes.has(n);
+            btn.classList.toggle('active', on);
+            press(btn, on);
+        }
+    }
+    function interior() {
+        activeVizModes.delete(10);
+        activeVizModes.delete(12);
+        if (cfg.source === 'zoom') activeVizModes.add(10);
+        if (cfg.source === 'ascii') activeVizModes.add(12);
+        if (!videoFill()) cfg.blackout = false;
+    }
+    // Presets only touch drawing parameters. Swapping looks keeps the selected
+    // face, color or finger, playback position, song, and chosen second clip.
+    function changeLook(name, saved) {
+        const preset = saved || presets[name];
+        if (!preset) return;
+        cfg = { ...cfg, ...preset, look: name };
+        if (saved) {
+            if (saved.labels.includes(8)) restoreTag(saved.tag);
+            saved.params.forEach((v, i) => parameter(i, v));
+            $('custom-color-picker').value = saved.color;
+            customHue = _userCustomHue = hue(color(saved.color));
+            _colorDetectPreset = 'custom';
+            vizZoomLevel = saved.lens;
+            vizZoomBox = saved.colorBox;
+        } else {
+            parameter(0, preset.count);
+            parameter(4, preset.size);
+        }
+        trackBoxColor = preset.ink;
+        trackBoxWeight = preset.stroke ?? (name === 'classic' ? 1.2 : 1);
+        lineColor = preset.wireInk ?? (name === 'classic' ? '#ffffff' : preset.ink);
+        lineWeight = preset.wireWeight ?? (name === 'classic' ? 1 : .8);
+        lineStraight = preset.straight ?? name !== 'classic';
+        lineDashed = preset.dashed ?? false;
+        connectionMode = preset.lines === 'off' ? 'chain' : preset.lines;
+        showLines = preset.lines !== 'off';
+        blobStyle = preset.border;
+        if (blobStyle !== 'particle') _blobParticles.length = 0;
+        activeVizModes.clear();
+        for (const id of preset.labels) activeVizModes.add(id);
+        interior();
+        reset();
+        window.HODScenes.endInspect();
+        const desired = target[cfg.mode] || 20;
+        if (currentMode !== desired) setTrackingMode(desired);
+        else updateButtonStates();
+        sync();
+    }
+    function sync() {
+        const inside = videoFill(), zoom = cfg.source === 'zoom' || cfg.source === 'ascii';
+        $('pt-panel').hidden = !selected;
+        $('pt-legacy').hidden = selected;
+        $('pt-inset').hidden = cfg.source !== 'second';
+        $('pt-fit-row').hidden = $('pt-grade').hidden = $('pt-isolate').hidden = !inside;
+        $('pt-mag-row').hidden = !inside || cfg.fit === 'repeat';
+        $('pt-fine').hidden = !inside && !zoom;
+        $('viz-zoom-options').style.display = zoom ? '' : 'none';
+        $('pt-blackout').disabled = !inside;
+        const pickable = ['hue', 'inverse'].includes(cfg.mode);
+        $('pt-color-row').hidden = $('custom-color-group').hidden = !pickable;
+        $('pt-finger-row').hidden = cfg.mode !== 'fingers';
+        $('pt-recall').disabled = !getSaved();
+        $('scene-hint').hidden = selected;
+        $('scene-targets').title = 'Show the actual tracked positions in the preview only';
+        $('bt-helpers').hidden = !['eyes','lips','face','background','mask'].includes(cfg.mode);
+        $('bg-sub-controls').style.display = cfg.mode === 'background' ? '' : 'none';
+        $('shape-control').hidden = !componentModes[target[cfg.mode]];
+        $('group-1').hidden = cfg.mode === 'fingers';
+        $('pt-wander').parentElement.hidden = cfg.mode === 'fingers' || Object.hasOwn(HODPointPlayer.faceParts, cfg.mode);
+        put($('bt-quantity'), shapeActive ? 'Shape limit' : cfg.density ? 'Quantity' : 'Points');
+        put($('bt-sensitivity'), pickable ? 'Color range' : faces() ? 'Extra landmarks' : 'Sensitivity');
+        put($('bt-base'), selected && cfg.look === 'classic' ? 'Original boxes' : 'Looks');
+        for (const b of all('[data-point]')) press(b, selected && b.dataset.point === cfg.look);
+        for (const el of fields) {
+            const key = el.dataset.opt, value = cfg[key];
+            if (el.tagName === 'BUTTON') press(el, value);
+            else if (el.type === 'checkbox') el.checked = value;
+            else el.value = value;
+            if (el.type === 'range') put(el.parentElement.querySelector('output'), value + '%');
+        }
+        const info = cfg.blackout && inside ? 'Only the video inside the boxes stays visible.' :
+            cfg.source === 'zoom' ? 'Magnify the detail under each box.' :
+            cfg.source === 'ascii' ? 'Turn the image inside each box into text.' :
+            !inside ? 'Boxes follow the details you choose.' :
+            cfg.fit === 'repeat' ? 'Each box plays the same center crop.' :
+            cfg.fit === 'scatter' ? 'Each box carries a different crop as it travels.' :
+            cfg.source === 'main' ? 'See the main video through its own boxes.' :
+                'One video places the boxes. A second plays inside them.';
+        put($('pt-explain'), info);
+        reflectStyle();
+        availability();
+    }
+
+    for (const field of fields) {
+        const key = field.dataset.opt;
+        const button = field.tagName === 'BUTTON';
+        field.addEventListener(button ? 'click' : 'input', () => {
+            cfg[key] = button ? !cfg[key] : field.type === 'checkbox' ? field.checked :
+                typeof defaults[key] === 'number' ? Number(field.value) : field.value;
+            if (key === 'source') {
+                if (cfg.source === 'main' && !cfg.blackout && cfg.magnify === 100) cfg.magnify = 185;
+                interior();
+            }
+            if (key === 'rewire' && cfg.rewire && !showLines) {
+                showLines = true;
+                connectionMode = 'chain';
+            }
+            if (key === 'mode') {
+                window.HODScenes.endInspect();
+                if (cfg.mode === 'hue') _colorDetectPreset = 'custom';
+                setTrackingMode(target[cfg.mode]);
+            }
+            if (['finger', 'density', 'wander'].includes(key)) {
+                revision++;
+                if (key === 'finger') { _persistentBlobs = []; trackedPoints = []; }
+                lastTrackTime = -Infinity;
+            }
+            sync();
+        });
+    }
+    for (const b of all('[data-point]')) b.onclick = () => changeLook(b.dataset.point);
+    $('pt-save').onclick = () => {
+        try {
+            localStorage.setItem(storeKey, JSON.stringify(snapshot()));
+            $('pt-recall').disabled = !getSaved();
+            put($('pt-saved'), 'Look saved in this browser. Media stays on this device.');
+        } catch (_) { put($('pt-saved'), 'Saving is blocked in this browser.'); }
+    };
+    $('pt-reset').onclick = () => {
+        cfg = { ...defaults };
+        parameter(1, 30); parameter(5, 8); parameter(6, 40);
+        changeLook('classic');
+        put($('pt-saved'), 'Original restored. Your saved look is unchanged.');
+    };
+    $('pt-recall').onclick = () => {
+        const settings = getSaved();
+        if (!settings) return put($('pt-saved'), 'No usable look found.');
+        changeLook(settings.look, settings);
+        put($('pt-saved'), 'Restored your look. Media stays as it is.');
+    };
+    $('pt-pick').onclick = () => window.HODScenes.togglePicker();
+    $('track-box-color').oninput = e => {
+        trackBoxColor = e.target.value;
+        reflectStyle();
+    };
+    for (const pair of ['weight', 'curve']) {
+        for (const kind of ['val', 'slider']) {
+            const field = $(kind + '-track-' + pair);
+            const slider = $('slider-track-' + pair);
+            field.addEventListener(kind === 'slider' ? 'input' : 'change', () => {
+                slider.value = field.value;
+                const value = Number(slider.value);
+                $('val-track-' + pair).value = value;
+                if (pair === 'weight') trackBoxWeight = value;
+                else {
+                    parameter(3, value);
+                    lineStraight = false;
+                    connectionMode = 'chain';
+                    showLines = true;
+                }
+                reflectStyle();
+            });
+        }
+    }
+    $('bt-strokes').addEventListener('toggle', reflectStyle);
+    $('bt-display').addEventListener('toggle', reflectStyle);
+    $('bt-display').addEventListener('click', e => {
+        // The original NONE action clears the data overlays only. Fill has one selector.
+        if (e.target.closest('#viz-buttons')) queueMicrotask(() => { interior(); reflectStyle(); });
+    });
+    $('track-line-buttons').addEventListener('click', e => {
+        if (e.target.closest('[data-value="off"]')) { cfg.rewire = false; sync(); }
+    });
+    $('shape-enabled').addEventListener('change', () => queueMicrotask(sync));
+    $('pt-panel').addEventListener('click', e => {
+        if (e.target.closest('.selector-btn')) requestAnimationFrame(reflectStyle);
+    }, true);
+
+    function fillNative(ctx, p, w, h) {
+        if (!native() || !videoFill() || !player.feed) return;
+        const isB = cfg.source === 'second';
+        if (isB && !onVideo()) return;
+        const box = frame();
+        ctx.save();
+        try {
+            ctx.translate(box.x, box.y);
+            ctx.globalAlpha *= p._fade ?? 1;
+            player.fill(ctx, { x: p.posicao.x - box.x, y: p.posicao.y - box.y, w, h, id: p.id }, cfg, box);
+        } finally { ctx.restore(); }
+    }
+    function reset() {
+        player.clear(); revision++;
+        beat = { scale: 1, turn: 0, tail: 0 };
+        level = 0;
+        resync = true;
+        lastTrackTime = -Infinity;
+    }
+    function handOff(mode) {
+        if (mode) selected = mode !== 23;
+        enabled = mode !== 0;
+        if (selected && enabled) cfg.mode = modes[mode] || 'hue';
+        reset();
+        sync();
+    }
+    function guide(count, loaded, comparing, inspecting, live) {
+        if (!enabled) return 'Tracking is off. Turn it on or choose a look.';
+        if (!loaded) return usingWebcam ? 'Connecting to the camera…' : '';
+        if (comparing) return 'Previewing the original. Recording keeps your effects.';
+        if (inspecting) return 'Targets are a guide. They are hidden in recordings.';
+        if (!blobsVisible || blobsOpacity === 0) return 'Show the blob layer in Effects → Layers.';
+        if (currentMode === 14 && !maskReady) return window.mpSegmenterReady ? 'Click the subject in the preview.' : 'Loading Magic Mask…';
+        if (currentMode === 19 && !_bgRefFrame) return 'Capture an empty background, then step into the frame.';
+        if (hands()) {
+            if (window.mpHandInitError) return 'Hand tracking is unavailable. Try Movement.';
+            if (!window.mpHandLandmarkerReady) return 'Loading hand tracking…';
+            if (!count) return 'Show your palm and fingertips to the camera.';
+        }
+        if (faces()) {
+            if (window.mpFaceInitError) return 'Face tracking is unavailable. Try Texture & seams.';
+            if (!window.mpFaceLandmarkerReady) return 'Loading face tracking…';
+            if (!count) return 'No face in view. Try facing the camera in even light.';
+        }
+        if (cfg.mode === 'motion' && !videoPlaying) return 'Press play to find movement.';
+        if (paramValues[0] < 1) return 'Raise the point count to see boxes.';
+        if (activeB && pending) return 'Allow the camera or choose Cancel.';
+        if (activeB && error) return '';
+        if (!count) return isColorDetectMode(currentMode) ? 'No color matches. Pick a different spot in the preview.' :
+            'No matches. Try another target or raise Sensitivity in Detection & motion.';
+        if (videoPlaying && !live && (cfg.more || cfg.pulse || cfg.rewire || cfg.trails)) {
+            if (audioLoaded) return micActive ? 'Listening for sound on the microphone.' :
+                audioPlaying || videoAudioActive ? 'Waiting for sound. Try another song.' : 'Press play to start the song.';
+            return usingWebcam ? 'Choose Add song or Mic to move with music.' : 'Choose Add song, Mic or Video sound to move with music.';
+        }
+        return '';
+    }
+    function paintUI(loaded, comparing, inspecting, live) {
+        const count = loaded && enabled && blobsVisible && blobsOpacity > 0 ?
+            trackedPoints.reduce((n, p) => n + (p.state === 'lost' ? 0 : 1), 0) : 0;
+        put($('pt-message'), guide(count, loaded, comparing, inspecting, live));
+        put($('bt-listening'), live ? 'Listening' : 'No signal');
+        camera.hidden = !!usingWebcam;
+        camera.disabled = !!usingWebcam || !enabled;
+        file.disabled = $('pt-sample').disabled = !wanted();
+        if (!loaded && !feed.paused && !stream) transport(null, false, false);
+        if (!error && !stream && !pending && activeB && onVideo()) {
+            put($('pt-state'), usingWebcam ? 'Muted · loops with camera' : 'Muted · follows playback');
+        }
+        return count;
+    }
+    function mapTargets(ctx) {
+        ctx.lineWidth = Math.max(1.1, Math.min(videoW, videoH) / 540);
+        ctx.strokeStyle = '#fff3f4';
+        ctx.fillStyle = '#e65772';
+        const r = Math.max(3, Math.min(videoW, videoH) / 135);
+        for (const p of trackedPoints) {
+            if (p.state === 'lost') continue;
+            ctx.beginPath();
+            ctx.arc(p.posicao.x - videoX, p.posicao.y - videoY, r, 0, Math.PI * 2);
+            ctx.fill(); ctx.stroke();
+        }
+    }
+    // Audio is sampled before tracking. Count and scale modulate the current
+    // frame without writing into the user's sliders or the timeline.
+    function beginFrame(source, frameId) {
+        if (!source) return;
+        transport(source, videoPlaying, usingWebcam);
+        if (!native()) return;
+        const live = audioLoaded && (audioPlaying || micActive || (videoAudioActive && videoPlaying));
+        const audio = live ? { kick: getEnergyForBand('kick'), bass: getEnergyForBand('bass'), hats: getEnergyForBand('hats') } :
+            { kick: 0, bass: 0, hats: 0 };
+        if (!live) player.beat.clear();
+        const tick = player.beat.step(audio, performance.now());
+        const count = Math.max(0, Math.floor(paramValues[0]));
+        beat = HODPointPlayer.response({ ...cfg, count }, tick);
+        beat.extra = Math.max(0, beat.count - count);
+        level = Math.max(tick.hit, tick.bass, tick.air);
+        if (cfg.source === 'second' && !onVideo()) player.feed = null;
+        else if (videoFill()) {
+            const box = frame();
+            player.prepare(cfg.source === 'second' ? feed : source,
+                cfg.source === 'second' ? !!stream : box.mirror, cfg, frameId);
+        } else player.feed = null;
+    }
+    function underlay(ctx) {
+        if (!native()) return;
+        const history = player.history;
+        ctx.save();
+        try {
+            if (cfg.blackout && player.feed) {
+                ctx.fillStyle = '#040306';
+                ctx.fillRect(videoX, videoY, videoW, videoH);
+            }
+            if (!cfg.trails) { history.length = 0; return; }
+            const now = performance.now();
+            if (!history.length || now - history[history.length - 1].ms >= 39) {
+                const tiles = trackedPoints.slice(0, 120).map(p => [p.posicao.x, p.posicao.y, p.width, p.height]);
+                history.push({ ms: now, tiles });
+            }
+            while (history.length > 12 || (history.length && now - history[0].ms > 470)) history.shift();
+            ctx.lineWidth = Math.max(.6, trackBoxWeight * .8);
+            ctx.strokeStyle = trackBoxColor;
+            for (const { ms, tiles } of history) {
+                const age = now - ms;
+                if (!age || age > beat.tail * 470) continue;
+                ctx.globalAlpha = Math.max(.02, .45 * (beat.tail - age / 470));
+                ctx.beginPath();
+                for (const [x, y, w, h] of tiles) ctx.rect(x - w / 2, y - h / 2, w, h);
+                ctx.stroke();
+            }
+        } finally { ctx.restore(); }
+    }
+    function label(ctx, p, w, h) {
+        if (!activeVizModes.has(16) && !activeVizModes.has(17)) return;
+        const unit = Math.max(.77, Math.min(3, Math.min(videoW, videoH) / 720));
+        ctx.save();
+        ctx.translate(videoX, videoY);
+        ctx.textAlign = 'left'; ctx.textBaseline = 'alphabetic';
+        const box = { x: p.posicao.x - videoX, y: p.posicao.y - videoY, w, h, id: p.id };
+        try {
+            for (const mode of [16,17]) if (activeVizModes.has(mode)) {
+                HODPointPlayer.frameBox(ctx, box, {
+                    ink: trackBoxColor, border: 'off', labels: mode === 16 ? 'position' : 'id'
+                }, unit);
+            }
+        } finally { ctx.restore(); }
+    }
+    window.HODPoints = {
+        syncSecond: availability,
+        get second() { return activeB && onVideo() ? feed : null; },
+        get secondLive() { return !!stream; },
+        get tag() { return tag; },
+        get selected() { return selected; },
+        get nativeFill() { return native() && videoFill(); },
+        get usesHands() { return hands(); },
+        get revision() { return revision; },
+        clearTrails() { player.history.length = 0; },
+        get scale() { return beat.scale; },
+        get signal() { return level; },
+        get turn() { return beat.turn; },
+        get finger() { return cfg.finger; },
+        get wander() { return cfg.wander / 100; },
+        get classic() { return cfg.look === 'classic'; },
+        limit(requested, available) {
+            if (!native()) return requested;
+            const wanted = cfg.density ? requested : Math.floor(paramValues[0]);
+            return Math.min(available, Math.max(0, wanted + (beat.extra || 0)));
+        },
+        prepareCamera() {
+            if (stream || pending) sample();
+            resync = true;
+        },
+        setColor(hex) {
+            if (currentMode !== 5) setTrackingMode(5);
+            const picker = $('custom-color-picker');
+            picker.value = hex;
+            picker.dispatchEvent(new Event('input', { bubbles: true }));
+        },
+        changeLook, handOff, reset, sync, beginFrame, underlay, fillNative, label, paintUI, mapTargets
+    };
+    sync();
+})();

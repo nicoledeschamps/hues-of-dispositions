@@ -1,0 +1,197 @@
+/* Point controls share the performance view and its type scale. */
+.pt-looks, .pt-row, .pt-pair, .pt-react, .pt-asset, .pt-color { display: grid; align-items: center; gap: 6px; }
+#hod-scenes #pt-panel { font-size: 12px; text-transform: none; }
+#hod-scenes .sc-title { margin-bottom: 10px; }
+#hod-scenes .pt-looks { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+#hod-scenes .pt-looks button { flex-direction: column; font-size: 11.5px; gap: 4px; padding: 7px 0 8px; }
+.pt-looks svg { width: 100%; max-width: 64px; height: 33px; fill: none; stroke: currentColor; stroke-width: .92; }
+#pt-panel .pt-note { text-transform: none; font-size: 11.6px; font-weight: 400; line-height: 1.48; color: var(--sc-muted); margin: 9px 0; letter-spacing: 0; }
+#pt-panel .pt-note:empty { display: none; }
+#pt-panel #pt-message { color: #f4ccac; }
+#pt-panel .sc-rows { padding: 9px 0 0; }
+#pt-panel .pt-rows, .pt-pair { grid-template-columns: 31% minmax(0, 1fr); gap: 6px; }
+.pt-wide { grid-column: 1 / -1; }
+#pt-panel .pt-pair { margin-top: 7px; }
+#pt-panel #pt-finger-row { margin-top: 0; }
+#pt-panel :is(.pt-pair,.pt-rows) > label, .pt-heading {
+    margin: 0; padding: 0; font: 500 12px/1.35 'Inter', sans-serif; color: #e4dfe4;
+    text-transform: none; letter-spacing: 0;
+}
+#pt-panel input[type="color"] { appearance: auto; border: none; padding: 0; width: 44px; height: 30px; background: none; cursor: pointer; }
+.pt-color { grid-template-columns: auto 1fr; }
+#pt-panel .pt-inset { padding: 10px 0 2px; }
+.pt-asset { grid-template-columns: 72px minmax(0, 1fr); gap: 12px; margin-bottom: 8px; }
+#pt-feed { display: block !important; position: static !important; width: 72px !important; height: 41px !important; object-fit: cover; border-radius: 3px; background: #242328; }
+#pt-feed.pt-live { transform: scaleX(-1); }
+.pt-asset span { display: block; max-width: 100%; }
+.pt-name { font-weight: 550; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#pt-state { font-size: 11px; color: #c5bec7; }
+#pt-panel .pt-row { grid-template-columns: 1.27fr 1fr .86fr; }
+#hod-scenes #pt-panel .pt-row > :is(button,label) { padding: 4px; font-size: 11.5px; min-height: 30px; }
+#pt-panel .sc-slider { margin-top: 9px; }
+#pt-panel .sc-slider input { height: 17px; }
+#pt-panel .pt-music { border-top: 1px solid var(--sc-line); margin-top: 12px; padding-block: 13px 5px; }
+.pt-heading { margin-bottom: 8px; }
+#pt-panel .pt-react { grid-template-columns: 1fr 1fr; }
+#hod-scenes #pt-panel .pt-react button { gap: 4px; font-size: 11.5px; min-height: 32px; justify-content: space-between; padding: 4px 8px; }
+.pt-react span { font-size: 10px; color: #aba8b1; }
+.pt-react [aria-pressed="true"] span { color: #dda2b5; }
+#hod-scenes .pt-react button:disabled { opacity: .5; }
+#pt-panel details { margin: 12px 0; }
+#pt-panel details[open] summary { margin-bottom: 10px; }
+#section-nav #pt-stop[hidden] { display: none !important; }
+#section-nav #pt-stop { padding: 6px 10px; background: #381b26; border: 1px solid; border-radius: 6px; font-size: 12px; cursor: pointer; color: #ffcedb; border-color: #b77086; }
+#onboarding-overlay .sc-art { inset: 0 -3% 0 29%; mask-image: linear-gradient(90deg, transparent, #000 38%); }
+#onboarding-overlay .sc-art img { height: 100%; object-position: 45% 50%; mask-image: linear-gradient(0deg,transparent,#000 16%,#000 86%,transparent); }
+#onboarding-overlay .sc-welcome p { max-width: min(370px, 36vw); }
+@media (max-height: 820px) and (min-width:841px) {
+    #hod-scenes .sc-rail { padding: 12px 16px; }
+    #hod-scenes #pt-panel select { min-height: 30px; height: 30px; padding-block: 3px; }
+    #hod-scenes .pt-looks button { padding: 5px 0; }
+    .pt-looks svg { height: 25px; }
+    #pt-panel .sc-slider { margin-top: 5px; }
+    #pt-panel .pt-music { margin-top: 6px; padding-top: 8px; }
+    #pt-panel .pt-note { margin: 6px 0; }
+    #pt-panel .pt-inset { padding-top: 7px; }
+    #pt-panel .pt-asset { margin-bottom: 6px; }
+}
+@media (max-width:840px) {
+    #onboarding-overlay .sc-art { inset: 0 -20% 0 10%; }
+    #onboarding-overlay .sc-welcome p { max-width: 64vw; }
+}
+@media (max-width:525px) {
+    #onboarding-overlay .sc-welcome p { max-width: 83vw; }
+    #pt-panel .pt-looks { font-size: 12px; }
+}
+
+/* One rail. Keep the look picker and real master visible while scrolling. */
+#hod-scenes .sc-title {
+    position: sticky; top: -22px; padding-block: 15px 13px; margin: -22px 0 0;
+    z-index: 3; background: #0e0f13;
+}
+#hod-scenes .sc-title h2 { font-size: clamp(25px, 2.06vw, 32px); }
+#hod-scenes .bt-power {
+    display: inline-flex; align-items: center; gap: 7px; cursor: pointer; margin: 0;
+    padding: 6px 1px 6px 5px; text-transform: none; font: 500 12px/1.3 'Inter', sans-serif;
+    letter-spacing: 0; color: #b4adb4;
+}
+#hod-scenes .bt-power input {
+    display: inline-block; appearance: none; cursor: pointer; opacity: 1; margin: 0;
+    width: 32px; height: 18px; background: #45434c; border-radius: 20px; padding: 3px;
+    position: relative; border: none; accent-color: var(--sc-rose);
+}
+#hod-scenes .bt-power input:checked { background: var(--sc-rose); }
+#hod-scenes .bt-power input::before {
+    content: ""; display: block; width: 12px; height: 12px; border-radius: 50%; background: #fff;
+    transition: transform 100ms ease;
+}
+#hod-scenes .bt-power input:checked::before { transform: translateX(14px); background: #28101b; }
+.bt-power input:checked + span { color: #f6c8d5; }
+#sc-off { color: #ffc5d1; margin: 0 0 11px; font-size: 12px; }
+#hod-scenes .bt-muted { opacity: .45; }
+#hod-scenes .pt-looks button, #hod-scenes .sc-presets button {
+    min-width: 0; padding: 7px 0; font-size: 11px; gap: 2px;
+}
+#hod-scenes .pt-looks svg, #hod-scenes .sc-presets svg { width: 94%; max-width: 60px; height: 30px; }
+#hod-scenes .sc-presets { grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; }
+#hod-scenes #bt-looks { padding: 0; margin: 3px 0 0; border: none; }
+#hod-scenes #bt-looks summary {
+    padding: 7px 0 4px; font-size: 11.5px; color: #d6bac3; font-weight: 500;
+}
+#hod-scenes #bt-looks[open] summary { margin-bottom: 6px; padding-bottom: 5px; }
+#bt-look-name { float: right; color: #ffcbdb; }
+#hod-scenes #bt-looks + #pt-panel #pt-explain { margin-top: 3px; }
+#hod-scenes #pt-panel .pt-row:has(#pt-camera[hidden]) { grid-template-columns: 1.65fr 1fr; }
+#hod-scenes .pt-heading { display: flex; justify-content: space-between; }
+#bt-listening { font-size: 11px; font-weight: 400; color: #bab4be; }
+#hod-scenes #pt-panel :is(.bt-quick, .bt-original, #bt-helpers, #pt-fine) :is(.control-group, .slider-card) {
+    display: block; min-width: 0; width: 100%; padding: 0; margin: 9px 0 0; border: 0;
+    background: none; color: var(--sc-ink); box-shadow: none;
+}
+#hod-scenes #pt-panel :is(.bt-quick, .bt-original, #bt-helpers, #pt-fine) .slider-wrapper {
+    height: auto; width: 100%; min-height: 0; margin: 2px 0 0; background: transparent;
+}
+#hod-scenes #pt-panel :is(.bt-quick, .bt-original, #bt-helpers, #pt-fine) label {
+    display: flex; align-items: center; flex-wrap: wrap; gap: 5px;
+    text-transform: none; font: 500 12px/1.5 'Inter', sans-serif; letter-spacing: 0;
+    margin: 9px 0 3px; color: #e3dfe3;
+}
+#hod-scenes #pt-panel .bt-quick label { margin: 0; }
+#hod-scenes #pt-panel :is(.bt-quick, .bt-original) input[type="number"] {
+    display: block; color: var(--sc-rose); font: 12px/1.35 ui-monospace, Menlo, monospace;
+    width: 54px; height: 18px; margin-left: auto; text-align: right; padding: 0; border: 0;
+    background: transparent; appearance: textfield;
+}
+#hod-scenes #pt-panel input[type="number"]::-webkit-inner-spin-button { appearance: none; }
+#hod-scenes #pt-panel input[type="checkbox"] { margin: 0 4px 0 0; accent-color: var(--sc-rose); }
+#hod-scenes .bt-quick input[type="range"] { height: 16px; }
+#hod-scenes #pt-panel :is(.bt-original, #bt-helpers, #pt-fine, #custom-color-group) .selector-btn {
+    min-height: 29px; height: auto; min-width: 0; padding: 5px 5px; font-size: 10.5px;
+    font-weight: 500; letter-spacing: .01em; line-height: 1.4; text-align: center;
+}
+#hod-scenes #pt-panel :is(.selector-btn.active, .selector-btn[aria-pressed="true"]) {
+    border-color: #bd7a8e; background-color: #2b1a21; color: #ffcedb;
+}
+#hod-scenes #pt-panel :is(#viz-buttons,#blob-style-buttons-main,#track-linemode-buttons,#region-fx-buttons,.preset-chip-row) {
+    display: grid; grid-template-columns: repeat(auto-fit, minmax(65px, 1fr)); gap: 5px; align-items: stretch;
+}
+#hod-scenes #pt-panel :is(#blob-style-buttons-main,#region-fx-buttons) { grid-template-columns: repeat(3, minmax(0,1fr)); }
+#hod-scenes #pt-panel :is(#track-linemode-buttons,.preset-chip-row) { grid-template-columns: repeat(3, minmax(0,1fr)); }
+#hod-scenes #pt-panel .bt-original .selector-row { margin: 6px 0; flex-wrap: wrap; }
+#hod-scenes #pt-panel .slider-card-label { margin: 14px 0 9px; color: #b7b0ba; font-size: 10px; }
+#hod-scenes #pt-panel .bt-original :is(.hint-text,.mode-demoted-note) { line-height: 1.5; font-size: 11px; color: #b5aeba; }
+#hod-scenes #pt-panel .bt-original > section { padding-bottom: 10px; }
+#hod-scenes #pt-panel details { padding: 0; margin: 0; border: none; border-top: 1px solid var(--sc-line); }
+#hod-scenes #pt-panel details[open] { padding-bottom: 12px; }
+#hod-scenes #pt-panel summary {
+    padding: 12px 0; color: #e5dfe4; font-size: 12px; font-weight: 500; line-height: 1.4;
+    cursor: pointer; letter-spacing: 0;
+}
+#hod-scenes #pt-panel details[open] summary { margin-bottom: 0; color: #ffc2d3; }
+#hod-scenes #pt-panel :is(#group-1, #group-6, #group-5) { margin-top: 12px; }
+#hod-scenes #pt-panel #track-box-color { width: 100%; }
+#hod-scenes .pt-music { margin-bottom: 8px; }
+#hod-scenes .sc-stage:has(.sc-picking), #scene-canvas { touch-action: none; }
+#hod-scenes #bt-target { color: var(--sc-rose); }
+#hod-scenes #pt-panel #pt-saved { font-size: 11px; }
+@media (max-height: 820px) and (min-width:841px) {
+    #hod-scenes .sc-title { top: -12px; margin-top: -12px; padding-block: 11px; }
+    #hod-scenes #pt-panel .bt-quick .control-group { margin-top: 4px; }
+    #hod-scenes #pt-panel .pt-music { margin-top: 8px; }
+    #hod-scenes .pt-looks svg { height: 26px; }
+    #hod-scenes .pt-looks button { padding-block: 4px; }
+}
+@media (max-width: 1090px) {
+    #hod-scenes .sc-io { flex-wrap: wrap; padding-block: 6px; }
+    #hod-scenes .sc-io :is(button, label) { padding-inline: 7px; }
+}
+@media (max-width: 840px) {
+    #hod-scenes .sc-title { top: 0; margin-top: 0; }
+    #hod-scenes .sc-rail { padding-top: 0; }
+}
+
+#hod-scenes .bt-original-row, #hod-scenes .bt-size-label {
+    display: flex; align-items: center; justify-content: space-between; gap: 6px;
+    margin: 0 0 6px; color: #c3bdc5; font: 500 11.5px/1.5 Inter,sans-serif;
+}
+#hod-scenes #pt-reset { padding: 3px 0 3px 10px; font-size: 11.5px; color: var(--sc-rose); border: 0; background: transparent; min-height: 24px; }
+#hod-scenes #pt-panel #product-info-group { margin-top: 12px; padding: 1px 11px 9px; background: #19151a; border: 1px solid #543342; border-radius: 6px; scroll-margin: 76px 0 16px; }
+#hod-scenes #pt-panel #product-info-group .text-input {
+    display: block; width: 100%; min-height: 37px; margin: 5px 0 7px; color: #f7eef1;
+    border: 1px solid #55404b; border-radius: 5px; background: #100f14; padding: 7px 10px;
+    font: 13px/1.5 Inter,sans-serif; text-transform: none;
+}
+#hod-scenes #pt-panel .bt-size-label label { margin: 0; }
+#hod-scenes #pt-panel #bt-tag-number {
+    color: #ffc6d8; background: #100f14; width: 57px; margin-left: auto; height: 28px;
+    border: 1px solid #55404b; border-radius: 4px; font: 12px monospace; text-align: right;
+}
+#hod-scenes #pt-panel #viz-buttons { grid-template-columns: repeat(4,minmax(0,1fr)); }
+#hod-scenes #pt-panel #viz-buttons button { grid-column: auto; }
+#hod-scenes #pt-panel #product-info-group .bt-tag-contrast {
+    display: flex; justify-content: flex-start; gap: 7px; margin: 10px 0; font-size: 12px;
+}
+#hod-scenes #pt-panel #bt-tag-back { width: 14px; height: 14px; margin: 0; accent-color: #ebb0c1; }
+#hod-scenes #pt-panel #product-info-group .bt-size-label label { font-size: 12px; }
+#hod-scenes #pt-panel #product-info-group summary { padding: 10px 0 0; }
+#hod-scenes #pt-panel #product-info-group details { margin-top: 10px; padding-bottom: 2px; }

@@ -11,7 +11,12 @@ let handMaxCount = 2;
 // Search cadence lives in HAND_TRACK_CFG (detectEveryWithHands / detectEveryNoHands).
 const HAND_LANDMARK_SMOOTH = 0.35;
 
-let _handDetectFrame = 0;
+let _pendingHand = null;
+let _handSource = null, _handLastTime = -1, _handLastFrame = null;
+let _frameRefinements = 0;
+let handRequest = null;
+let _handLastSearch = -Infinity, _handSample = 0, _handProcessed = 0;
+function resetForHandSeek() { _resetHandTracking(); }
 let _handResults = [];       // Array of HandData objects (up to 2)
 let _handSmoothed = [];      // Smoothed landmark arrays per hand
 let _handPrevWrist = [];     // Previous wrist positions for velocity
@@ -145,6 +150,27 @@ function handDetectInterval(trackedCount, cfg) {
     cfg = cfg || HAND_TRACK_CFG;
     return trackedCount > 0 ? cfg.detectEveryWithHands : cfg.detectEveryNoHands;
 }
+// A straight finger points away from the palm, regardless of camera roll.
+// Compare two segments at the PIP joint, then reject folded-back fingertips.
+function handGeometry(landmarks, aspect = 1) {
+    const pt = i => [landmarks[i].x, landmarks[i].y * aspect, landmarks[i].z || 0];
+    const distance = (i, j) => {
+        const a = pt(i), b = pt(j);
+        return Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
+    };
+    const span = Math.max(1e-6, distance(0, 9), distance(5, 17));
+    const gap = distance(4, 8);
+    const pinch = Math.max(0, Math.min(1, (0.88 - gap / span) / 0.68));
+    const extended = [distance(4, 17) > distance(3, 17) + span * .06 && distance(4, 5) > span * .36];
+    for (const tip of [8, 12, 16, 20]) {
+        const joint = tip - 2;
+        const a = distance(tip - 3, joint), b = distance(joint, tip), c = distance(tip - 3, tip);
+        const cosine = (c * c - a * a - b * b) / Math.max(2 * a * b, 1e-10);
+        extended.push(cosine > .2 && distance(0, tip) > distance(0, joint) + span * .08);
+    }
+    return { extended, pinch, gap };
+}
+
 // ── END HAND TRACKING CORE ──
 
 let _handTracks = [];        // stable hand slots (see stepHandTracks)
@@ -355,27 +381,50 @@ const HAND_COLOR_TRAIL_END = [116, 185, 255];            // blue
 
 // ── Offscreen Canvas ─────────────────────────────────────────────
 
-function _ensureHandCanvas() {
+function _ensureHandCanvas(retry = 0) {
     const vid = videoEl.elt;
     if (!vid || vid.readyState < 2 || vid.videoWidth === 0) return false;
     if (!window._mpHandCanvas) window._mpHandCanvas = document.createElement('canvas');
     const hc = window._mpHandCanvas;
-    if (hc.width !== vid.videoWidth || hc.height !== vid.videoHeight) {
-        hc.width = vid.videoWidth;
-        hc.height = vid.videoHeight;
+    const scale = Math.min(1, 768 / Math.max(vid.videoWidth, vid.videoHeight));
+    const w = Math.max(1, Math.round(vid.videoWidth * scale));
+    const h = Math.max(1, Math.round(vid.videoHeight * scale));
+    // Give the palm detector context around hands entering from the sides.
+    // Padding only exists on this low-resolution inference canvas.
+    const margin = handsEnabled && _handFrameMode !== 'off' ? (retry > 1 ? .1 : .05) : 0;
+    const dx = Math.round(w * margin), dy = Math.round(h * margin);
+    if (hc.width !== w + 2 * dx || hc.height !== h + 2 * dy) {
+        hc.width = w + 2 * dx;
+        hc.height = h + 2 * dy;
     }
     if (!window._mpHandCtx) {
         window._mpHandCtx = hc.getContext('2d', { willReadFrequently: true });
     }
-    window._mpHandCtx.drawImage(vid, 0, 0);
-    return true;
+    if (margin) {
+        window._mpHandCtx.fillStyle = '#141414';
+        window._mpHandCtx.fillRect(0, 0, hc.width, hc.height);
+    }
+    window._mpHandCtx.drawImage(vid, dx, dy, w, h);
+    return { w, h, dx, dy };
 }
 
 // ── Detection ────────────────────────────────────────────────────
 
 function detectHands() {
-    if (!handsEnabled || !videoLoaded || !videoPlaying) return;
-    if (!videoEl || !videoEl.elt) return;
+    const needed = handsEnabled || window.HODScenes?.usesHands();
+    if (!needed || !videoLoaded || !videoEl?.elt) {
+        if (_handTracks.length || handRequest) _resetHandTracking();
+        return;
+    }
+    const source = videoEl.elt;
+    if (_handSource !== source) {
+        _handSource?.removeEventListener('seeked', resetForHandSeek);
+        _handSource = source;
+        source.addEventListener('seeked', resetForHandSeek);
+        _resetHandTracking();
+    }
+    if (source.seeking) return;
+    if (source.currentTime < _handLastTime) _resetHandTracking();
 
     if (!window.mpHandLandmarkerReady || !window.mpHandLandmarker) {
         if (!window._handWarnThrottle || Date.now() - window._handWarnThrottle > 3000) {
@@ -387,38 +436,95 @@ function detectHands() {
         return;
     }
 
-    _handDetectFrame++;
-    // Search every 3rd frame while a hand is tracked, every 4th with none in view
-    // (the no-hand case used to search every frame — the most expensive case).
-    if (_handDetectFrame < handDetectInterval(_handTracks.length)) return;
-    _handDetectFrame = 0;
+    // An L frame needs two hands. After a cut the detector can take more
+    // than one result to reacquire the second hand. Bound the extra work
+    // on paused frames. Held frames never fire gesture or movement triggers.
+    const ts = performance.now();
+    if (window.mpHandLandmarker.busy) return;
+    const id = _videoFrameId();
+    const held = !videoPlaying && source.currentTime === _handLastTime;
+    if (!held) _frameRefinements = 0;
+    else if (!handsEnabled || _handFrameMode === 'off' || _frameRefinements >= 3 ||
+        _handResults.filter(hand => !hand.stale).length >= 2) return;
+    if (id !== null && id === _handLastFrame && videoPlaying) return;
+    if (ts - _handLastSearch < handDetectInterval(_handTracks.length) * 1000 / 60 - 2) return;
+    const bounds = _ensureHandCanvas(_frameRefinements);
+    if (!bounds) return;
+    if (held) _frameRefinements++;
+    _handLastTime = source.currentTime;
+    _handLastFrame = id;
+    _handLastSearch = ts;
 
-    if (!_ensureHandCanvas()) return;
-
+    const model = window.mpHandLandmarker;
+    const request = { source, model, ts, bounds };
+    handRequest = request;
     try {
-        const ts = performance.now();
-        const result = window.mpHandLandmarker.detectForVideo(window._mpHandCanvas, ts);
-        const found = !!(result && result.landmarks && result.landmarks.length > 0);
-        if (found) {
-            _handDetectErrors = 0;
-            if (window.mpHandInitError && window.mpHandInitError.startsWith('Detection failing')) {
-                window.mpHandInitError = null;
-            }
+        const result = model.detectForVideo(window._mpHandCanvas, ts);
+        if (model.kind === 'worker') {
+            result.then(value => acceptHandSearch(request, value), error => failHandSearch(request, error));
+        } else acceptHandSearch(request, result);
+    } catch (error) { failHandSearch(request, error); }
+}
+
+function acceptHandSearch(request, result) {
+    if (request !== handRequest) return;
+    handRequest = null;
+    if (videoEl?.elt !== request.source || !videoLoaded || request.source.seeking ||
+        (!handsEnabled && !window.HODScenes?.usesHands())) return;
+    // A long suspension must never send an old gesture into the new frame.
+    if (videoPlaying && performance.now() - request.ts > 250) {
+        _applyHandDetections(null, request.ts);
+        return;
+    }
+    _handDetectErrors = 0;
+    if (window.mpHandInitError?.startsWith('Detection failing')) window.mpHandInitError = null;
+    if (request.bounds?.dx && result?.landmarks) {
+        const { w, h, dx, dy } = request.bounds;
+        for (const hand of result.landmarks) for (const point of hand) {
+            point.x = (point.x * (w + 2 * dx) - dx) / w;
+            point.y = (point.y * (h + 2 * dy) - dy) / h;
+            point.z *= (w + 2 * dx) / w;
         }
-        _applyHandDetections(found ? result : null, ts);
-    } catch (e) {
-        _handDetectErrors++;
-        if (_handDetectErrors <= 5 || _handDetectErrors % 30 === 0) {
-            console.warn('[HandTrack] Detection error #' + _handDetectErrors + ':', e.message || e);
-        }
-        if (_handDetectErrors >= 10) {
-            _resetHandTracking();
-            window.mpHandInitError = 'Detection failing: ' + (e.message || 'unknown error');
-        }
+    }
+    _applyHandDetections(result?.landmarks?.length ? result : null, request.ts);
+}
+
+function failHandSearch(request, error) {
+    if (request !== handRequest) return;
+    handRequest = null;
+    _applyHandDetections(null, request.ts);
+    if (request.model.kind === 'worker') {
+        // Fail over once. A detector that cannot run in this worker must
+        // not launch a new worker on every frame.
+        console.warn('[HandTrack] Switching to local detection:', error.message);
+        window._handWorkerFailed = true;
+        window.disposeHandLandmarker();
+        window.initHandLandmarkerLazy();
+        return;
+    }
+    _handDetectErrors++;
+    if (_handDetectErrors <= 5 || _handDetectErrors % 30 === 0) {
+        console.warn('[HandTrack] Detection error #' + _handDetectErrors + ':', error.message || 'unknown error');
+    }
+    if (_handDetectErrors >= 10) {
+        _resetHandTracking();
+        window.mpHandInitError = 'Detection failing: ' + (error.message || 'unknown error');
     }
 }
 
 function _resetHandTracking() {
+    handRequest = null;
+    _handLastSearch = -Infinity;
+    _handLastFrame = null;
+    _handLastTime = -1;
+    _handProcessed = _handSample;
+    _pendingHand = null;
+    _handTrails = [[], []];
+    _handPrevWrist = [];
+    _handFrameActive = false;
+    _handFrameRect = _handFrameCorners = null;
+    _twoHandDist = _twoHandPrevDist = _twoHandDistRate = _twoHandMaxDist = 0;
+    _handsMeetFired = _handsSpreadFired = false;
     _handResults = [];
     _handSmoothed = [];
     _handTracks = [];
@@ -428,9 +534,10 @@ function _resetHandTracking() {
 // Match this search's hands to the stable slots, smooth per slot, and rebuild
 // _handResults (dense, ordered by slot). result=null means nothing was found.
 function _applyHandDetections(result, nowMs) {
-    const rawHands = result ? result.landmarks : [];
+    _handSample++;
+    const rawHands = result?.landmarks || [];
     const worldHands = (result && result.worldLandmarks) || [];
-    const handedness = (result && result.handednesses) || [];
+    const handedness = result?.handednesses || result?.handedness || [];
     const dets = [];
     for (let hi = 0; hi < rawHands.length; hi++) {
         const raw = rawHands[hi];
@@ -442,6 +549,27 @@ function _applyHandDetections(result, nowMs) {
             handedScore: cat && typeof cat.score === 'number' ? cat.score : 0
         });
     }
+    // A side-on palm sometimes produces two overlapping hypotheses, one
+    // with a much shorter wrist. Confirm only a *new*, overlapping second
+    // detection. Two established hands may cross without this extra gate.
+    if (dets.length === 2 && _handTracks.length < 2) {
+        const size = d => Math.hypot(d.raw[0].x - d.raw[9].x, d.raw[0].y - d.raw[9].y);
+        const span = Math.max(size(dets[0]), size(dets[1]));
+        let gap = 0;
+        for (let k = 0; k < 21; k++) {
+            gap += Math.hypot(dets[0].raw[k].x - dets[1].raw[k].x, dets[0].raw[k].y - dets[1].raw[k].y);
+        }
+        if (gap < 21 * span * .5) {
+            const old = _handTracks[0];
+            const cost = d => old ? handMatchCost(old, d, HAND_TRACK_CFG) : -size(d);
+            const extra = cost(dets[0]) <= cost(dets[1]) ? 1 : 0;
+            const { x, y } = dets[extra].palm;
+            const prior = _pendingHand;
+            const nearby = prior && nowMs - prior.ms < 160 && Math.hypot(x - prior.x, y - prior.y) < span * .6;
+            _pendingHand = { x, y, ms: nowMs, count: nearby ? prior.count + 1 : 1 };
+            if (_pendingHand.count < 3) dets.splice(extra, 1);
+        } else _pendingHand = null;
+    } else _pendingHand = null;
     const maxHands = Math.max(1, handMaxCount || 2);
     const step = stepHandTracks(_handTracks, dets, nowMs, _handNextId, maxHands);
     _handNextId = step.nextId;
@@ -460,6 +588,10 @@ function _applyHandDetections(result, nowMs) {
             // New occupant of this slot: forget the previous hand's motion history.
             _handPrevWrist[t.slot] = null;
             _handPrevVelocity[t.slot] = null;
+            _handAcceleration[t.slot] = 0;
+            _handTrails[t.slot] = [];
+            _stillnessCounter[t.slot] = 0;
+            _stillnessWasMoving[t.slot] = _stillnessFired[t.slot] = false;
             if (_palmHistory[t.slot]) _palmHistReset(t.slot);
             sm = d.raw.map(l => ({ x: l.x, y: l.y, z: l.z }));
         } else {
@@ -481,6 +613,7 @@ function _applyHandDetections(result, nowMs) {
             fingerStates: [false, false, false, false, false],
             gesture: 'unknown',
             trackId: t.id,
+            sampleMs: nowMs,
             slot: t.slot,
             stale: false
         };
@@ -531,11 +664,12 @@ function computeHandDerived(handData, handIndex) {
     const lm = handData.landmarks;
     if (!lm || lm.length < 21) return;
 
-    // Pinch distance: thumb tip (4) to index tip (8), normalized
-    const dx = lm[4].x - lm[8].x;
-    const dy = lm[4].y - lm[8].y;
-    const dz = lm[4].z - lm[8].z;
-    handData.pinchDistance = Math.sqrt(dx * dx + dy * dy + dz * dz);
+    // Use a palm-relative distance. Image y is in units of image height,
+    // whereas x and relative z from the landmark model use image width.
+    const aspect = (typeof videoEl !== 'undefined' && videoEl?.width) ? videoEl.height / videoEl.width : 1;
+    const geometry = handGeometry(lm, aspect);
+    handData.pinchDistance = geometry.gap;
+    handData.pinch = geometry.pinch;
 
     // Palm center: average of wrist + 4 MCP joints
     const palmIdx = [0, 5, 9, 13, 17];
@@ -585,7 +719,7 @@ function computeHandDerived(handData, handIndex) {
 
     // Acceleration: velocity change between frames
     var prevVel = _handPrevVelocity[handIndex];
-    if (prevVel && handData.velocity) {
+    if (prevVel != null && handData.velocity) {
         _handAcceleration[handIndex] = Math.abs(handData.velocity.magnitude - prevVel);
     }
     _handPrevVelocity[handIndex] = handData.velocity ? handData.velocity.magnitude : 0;
@@ -605,20 +739,7 @@ function computeHandDerived(handData, handIndex) {
         });
     }
 
-    // Finger states: compare tip Y to PIP Y (lower Y = higher on screen = extended)
-    const tipIdx = [4, 8, 12, 16, 20];
-    const pipIdx = [3, 6, 10, 14, 18]; // thumb uses IP (3), others use PIP
-    for (let f = 0; f < 5; f++) {
-        if (f === 0) {
-            // Thumb: compare tip X to IP X (depends on handedness)
-            // Simple heuristic: tip farther from wrist than IP = extended
-            const tipDist = Math.abs(lm[4].x - lm[0].x);
-            const ipDist = Math.abs(lm[3].x - lm[0].x);
-            handData.fingerStates[f] = tipDist > ipDist;
-        } else {
-            handData.fingerStates[f] = lm[tipIdx[f]].y < lm[pipIdx[f]].y;
-        }
-    }
+    handData.fingerStates = geometry.extended;
 
     // Gesture recognition
     const [thumb, idx, mid, ring, pinky] = handData.fingerStates;
@@ -632,7 +753,7 @@ function computeHandDerived(handData, handIndex) {
         handData.gesture = 'point';
     } else if (idx && mid && !ring && !pinky) {
         handData.gesture = 'peace';
-    } else if (thumb && !idx && !mid && !ring && !pinky) {
+    } else if (thumb && !idx && !mid && !ring && !pinky && lm[4].y < lm[2].y) {
         handData.gesture = 'thumbs_up';
     } else {
         handData.gesture = 'unknown';
@@ -651,7 +772,13 @@ function processGestureTriggers() {
         // Pose must be held ~0.2 s (HAND_TRACK_CFG.holdMs) and fires once per hold.
         var holdKey = hand.trackId !== undefined ? hand.trackId : 'i' + h;
         liveIds[holdKey] = true;
-        var held = stepGestureHold(_gestureHoldState[holdKey], hand.gesture, nowHold, HAND_TRACK_CFG.holdMs);
+        if (hand.stale) {
+            // Preserve an already-fired hold across a brief loss. An unfinished
+            // hold must start again from a real sample.
+            if (!_gestureHoldState[holdKey]?.fired) delete _gestureHoldState[holdKey];
+            continue;
+        }
+        var held = stepGestureHold(_gestureHoldState[holdKey], hand.gesture, hand.sampleMs ?? nowHold, HAND_TRACK_CFG.holdMs);
         _gestureHoldState[holdKey] = held.state;
         if (!held.fire) continue;
         var gesture = held.gesture;
@@ -955,7 +1082,7 @@ function _detectStillness(h, hand) {
 }
 
 function _updateTwoHandState() {
-    if (_handResults.length < 2) {
+    if (_handResults.length < 2 || _handResults.some(hand => hand.stale)) {
         _twoHandPrevDist = _twoHandDist;
         _twoHandDist = 0;
         _twoHandDistRate = 0;
@@ -972,7 +1099,7 @@ function _updateTwoHandState() {
     var dx = a.x - b.x;
     var dy = a.y - b.y;
     _twoHandDist = Math.sqrt(dx * dx + dy * dy);
-    _twoHandDistRate = _twoHandDist - _twoHandPrevDist;
+    _twoHandDistRate = _twoHandPrevDist > 0 ? _twoHandDist - _twoHandPrevDist : 0;
 
     if (_twoHandDist > _twoHandMaxDist) _twoHandMaxDist = _twoHandDist;
 }
@@ -1085,8 +1212,10 @@ function processMovementTriggers() {
     }
 
     // Per-hand triggers
-    for (var h = 0; h < _handResults.length; h++) {
-        var hand = _handResults[h];
+    for (const hand of _handResults) {
+        if (hand.stale) continue;
+        // A surviving second hand keeps its history even when it is now first.
+        const h = hand.slot;
 
         // Swipe
         var swipeDir = _detectSwipe(h, hand);
@@ -1251,7 +1380,7 @@ function _handFrameDeactivateStep() {
 }
 
 function _updateHandFrame() {
-    if (_handFrameMode === 'off' || _handResults.length < 2) {
+    if (_handFrameMode === 'off' || _handResults.length < 2 || _handResults.some(hand => hand.stale)) {
         _handFrameDeactivateStep();
         return;
     }
@@ -1263,8 +1392,6 @@ function _updateHandFrame() {
         _handFrameDeactivateStep();
         return;
     }
-
-    _handFrameGraceCounter = 0;
 
     // Compute rect from 4 fingertips: both index tips (top edge) and both
     // thumb tips (bottom edge). Director's framing gesture.
@@ -1289,6 +1416,7 @@ function _updateHandFrame() {
         return;
     }
 
+    _handFrameGraceCounter = 0;
     _handFrameRect = { x: x, y: y, w: w, h: h };
     _handFrameActive = true;
 
@@ -1312,6 +1440,7 @@ function _getHandFrameActiveEffect() {
 }
 
 function _drawHandFrameOverlay(ctx) {
+    if (_handFrameMode === 'video' || _handFrameMode === 'off') return;
     if (!_handFrameActive || !_handFrameRect) return;
 
     var r = _handFrameRect;
@@ -1351,6 +1480,10 @@ function _drawHandFrameOverlay(ctx) {
 
 function _applyHandFrameFX() {
     if (!_handFrameActive || !_handFrameRect) return;
+    if (_handFrameMode === 'video') {
+        window.HODFrame?.draw(drawingContext, _handFrameRect);
+        return;
+    }
     if (typeof applyRegionFXToRect !== 'function') return;
     var canvasEl = document.getElementById('defaultCanvas0');
     if (!canvasEl) return;
@@ -1385,6 +1518,8 @@ function _loadHandFrame() {
             if (sel) sel.value = _handFrameMode;
             var slider = document.getElementById('hand-frame-intensity');
             if (slider) slider.value = _handFrameIntensity;
+            var output = document.getElementById('hand-frame-intensity-val');
+            if (output) output.textContent = String(_handFrameIntensity);
         }
     } catch(e) {}
 }
@@ -1495,9 +1630,9 @@ function drawHandOverlay() {
         } else if (handVizMode === 'dots') {
             _drawHandDots(ctx, lm);
         } else if (handVizMode === 'tips') {
-            _drawHandTips(ctx, lm, h);
+            _drawHandTips(ctx, lm, hand.slot);
         } else if (handVizMode === 'glow') {
-            _drawHandGlow(ctx, lm, h);
+            _drawHandGlow(ctx, lm, hand.slot);
         } else if (handVizMode === 'neon') {
             _drawHandNeon(ctx, lm);
         } else if (handVizMode === 'minimal') {
@@ -1521,16 +1656,26 @@ function drawHandOverlay() {
 
 // Called from draw loop — runs even when viz is off
 function processHandFrame() {
-    if (!handsEnabled || _handResults.length === 0) {
-        _updateHandFrame();  // still runs so it can deactivate on empty
+    if (!handsEnabled) return;
+    if (!_handResults.length) {
+        _gestureHoldState = {};
+        _updateHandFrame();
+        _updatePinchMeter();
         return;
     }
-    processGestureTriggers();
-    processMovementTriggers();
-    _updateHandFrame();
-    _updateConductorMode();
+    // A render can run many times between measurements, even while paused.
+    if (_handProcessed !== _handSample) {
+        _handProcessed = _handSample;
+        if (videoPlaying) {
+            processGestureTriggers();
+            processMovementTriggers();
+        } else {
+            _gestureHoldState = {};
+        }
+        _updateHandFrame();
+    }
+    if (videoPlaying && !_handResults[0].stale) _updateConductorMode();
     _updatePinchMeter();
-    // Update live data + gesture highlight every 3 frames
     if (typeof frameCount !== 'undefined' && frameCount % 3 === 0) {
         _updateHandDataDisplay();
         _updateGestureHighlight();
@@ -3424,7 +3569,7 @@ function _updatePinchMeter() {
         return;
     }
     // Invert: small distance = high value (pinching)
-    var pinch = Math.max(0, Math.min(1, 1 - _handResults[0].pinchDistance * 5));
+    var pinch = getHandControlValue('pinch', _handResults[0]);
     meter.style.width = Math.round(pinch * 100) + '%';
 }
 
@@ -3460,13 +3605,14 @@ function updateHandStatus() {
         const loadEl = document.getElementById('hand-loading');
         if (loadEl) loadEl.style.display = 'none';
         if (hEl) {
-            const gestures = _handResults.map(h => h.gesture).filter(g => g !== 'unknown');
+            const gestures = [...new Set(_handResults.map(h => h.gesture).filter(g => g && g !== 'unknown'))]
+                .map(g => g === 'l_shape' ? 'L shape' : g.replaceAll('_', ' '));
             hEl.textContent = labels + (gestures.length ? ' \u00B7 ' + gestures.join(', ') : '');
         }
     } else {
         sEl.textContent = 'SEARCHING';
         sEl.style.color = '#00CEC9';
-        if (hEl) hEl.textContent = 'Show your hands to the camera';
+        if (hEl) hEl.textContent = usingWebcam ? 'Show both hands to the camera.' : 'Choose footage with hands in view.';
     }
 
     // Update hand info group visibility
@@ -3478,7 +3624,13 @@ function updateHandStatus() {
 }
 
 function _updateHandDataDisplay() {
-    if (_handResults.length === 0) return;
+    if (!_handResults.length || _handResults[0].stale) {
+        for (const key of ['pinch', 'gesture', 'velocity', 'fingers']) {
+            const el = document.getElementById('hand-data-' + key);
+            if (el) el.textContent = key[0].toUpperCase() + key.slice(1) + ': —';
+        }
+        return;
+    }
     const h = _handResults[0]; // Primary hand
 
     const pinchEl = document.getElementById('hand-data-pinch');
@@ -3486,7 +3638,7 @@ function _updateHandDataDisplay() {
     const velEl = document.getElementById('hand-data-velocity');
     const fingersEl = document.getElementById('hand-data-fingers');
 
-    if (pinchEl) pinchEl.textContent = 'Pinch: ' + h.pinchDistance.toFixed(3);
+    if (pinchEl) pinchEl.textContent = 'Pinch: ' + Math.round(h.pinch * 100) + '%';
     if (gestureEl) gestureEl.textContent = 'Gesture: ' + h.gesture + ' (' + h.handedness + ')';
     if (velEl) velEl.textContent = 'Velocity: ' + h.velocity.magnitude.toFixed(4);
     if (fingersEl) {
@@ -3510,11 +3662,11 @@ const HAND_SYNC_SOURCES = {
 };
 
 function getHandControlValue(source, handData) {
-    if (!handData) return 0;
+    if (!handData || handData.stale) return 0;
     switch (source) {
         case 'pinch':
             // Invert: small distance = high value (pinching = active)
-            return Math.max(0, Math.min(1, 1 - handData.pinchDistance * 5));
+            return handData.pinch ?? 0;
         case 'velocity':
             return Math.min(handData.velocity.magnitude / 0.04, 1);
         case 'palm_x':
@@ -3538,18 +3690,8 @@ function getHandControlValue(source, handData) {
 let _handSyncUIFrame = 0;
 
 function applyPerEffectHandsSync() {
-    if (!handsEnabled || _handResults.length === 0) {
-        // Hands gone / tracking off — restore any modulated params to their baseline
-        // so effects don't stay frozen at the last hand-driven value.
-        for (var rk in fxHandsSync) {
-            var rc = fxHandsSync[rk];
-            if (rc && rc._baseValue != null) {
-                var rpm = FX_PARAM_MAP[rk];
-                if (rpm && rpm[rc.paramIndex]) rpm[rc.paramIndex].s(rc._baseValue);
-                rc._baseValue = null;
-                rc.smoothedValue = 0;
-            }
-        }
+    if (!handsEnabled || !_handResults.some(hand => !hand.stale)) {
+        for (const key in fxHandsSync) releaseFxControl(key, fxHandsSync[key]);
         return;
     }
     var keys = Object.keys(fxHandsSync);
@@ -3566,34 +3708,28 @@ function applyPerEffectHandsSync() {
         var p = paramMap[cfg.paramIndex];
 
         if (!cfg.enabled || !activeEffects.has(effectName)) {
-            if (cfg._baseValue != null) {
-                p.s(cfg._baseValue);
-                cfg._baseValue = null;
-                cfg.smoothedValue = 0;
-            }
+            releaseFxControl(effectName, cfg);
             continue;
         }
+        const audio = fxAudioSync[effectName];
+        // Audio owns the baseline when both controls target the same slider.
+        const shared = audio?.enabled && audio.paramIndex === cfg.paramIndex && audio._baseValue != null;
 
         // Find matching hand
         var hand = null;
         for (var h = 0; h < _handResults.length; h++) {
+            if (_handResults[h].stale) continue;
             if (cfg.hand === 'any' || _handResults[h].handedness.toLowerCase() === cfg.hand) {
                 hand = _handResults[h];
                 break;
             }
         }
         if (!hand) {
-            // No matching hand — decay smoothly
-            if (cfg.smoothedValue > 0.001) cfg.smoothedValue *= 0.92;
-            else cfg.smoothedValue = 0;
-            if (cfg._baseValue != null) p.s(cfg._baseValue);
+            releaseFxControl(effectName, cfg);
             continue;
         }
-
-        // Capture baseline
-        if (cfg._baseValue == null) {
-            cfg._baseValue = p.g();
-        }
+        if (shared) cfg._baseValue = null;
+        else if (cfg._baseValue == null) cfg._baseValue = p.g();
 
         // Get control value
         var value = getHandControlValue(cfg.source, hand);
@@ -3606,36 +3742,9 @@ function applyPerEffectHandsSync() {
         var smoothRate = 0.05 + (1 - cfg.smoothing / 100) * 0.45;
         cfg.smoothedValue += (value - cfg.smoothedValue) * smoothRate;
 
-        // Find slider min/max from FX_UI_CONFIG
-        var uiCfg = FX_UI_CONFIG[effectName];
-        var minVal = 0, maxVal = 100;
-        var sliderSid = null, valId = null;
-        if (uiCfg) {
-            var pName = p.v.replace(/([A-Z])/g, '-$1').toLowerCase();
-            for (var c = 0; c < uiCfg.controls.length; c++) {
-                var ctrl = uiCfg.controls[c];
-                if (ctrl.type === 'slider' && ctrl.sid && ctrl.sid.includes(pName)) {
-                    minVal = ctrl.min; maxVal = ctrl.max;
-                    sliderSid = ctrl.sid; valId = ctrl.vid;
-                    break;
-                }
-            }
-        }
-
-        // Modulate from baseline toward max
-        var baseVal = cfg._baseValue;
-        var modulated = baseVal + (maxVal - baseVal) * cfg.smoothedValue;
-        modulated = Math.max(minVal, Math.min(maxVal, modulated));
-        p.s(modulated);
-
-        // Update UI slider so user sees it moving
-        if (doUI && sliderSid) {
-            var sl = document.getElementById(sliderSid);
-            var inp = document.getElementById(valId);
-            var displayVal = Math.round(modulated);
-            if (sl) sl.value = displayVal;
-            if (inp) inp.value = displayVal;
-        }
+        // Both mappings use the same real slider units. If the performer
+        // uses both, pinch raises the audio-modulated value towards its max.
+        driveFxControl(effectName, cfg, p, shared ? p.g() : cfg._baseValue, doUI);
     }
 
     // Update hand sync summary meters
@@ -3780,8 +3889,8 @@ function buildHandsSyncSummaryPanel() {
         disableBtn.title = 'Disable hand sync for ' + uiCfg.label;
         disableBtn.addEventListener('click', (function(n, c) {
             return function() {
+                releaseFxControl(n, c);
                 c.enabled = false;
-                c._baseValue = null;
                 _saveFxHandsSync();
                 if (typeof syncFxHandsSyncUI === 'function') syncFxHandsSyncUI(n);
                 if (typeof updateCardHighlights === 'function') updateCardHighlights();
@@ -3805,11 +3914,7 @@ function buildFxHandsSyncSection(effectName, group) {
     var paramMap = FX_PARAM_MAP[effectName];
     if (!paramMap || paramMap.length === 0) return;
 
-    var defaults = (typeof FX_DEFAULTS !== 'undefined') ? (FX_DEFAULTS[effectName] || {}) : {};
-    var numericParams = paramMap.filter(function(p) {
-        var def = defaults[p.v];
-        return typeof def === 'number' || def === undefined;
-    });
+    const numericParams = paramMap.filter(p => typeof p.g() === 'number' && findParamControl(effectName, p));
     if (numericParams.length === 0) return;
 
     var section = document.createElement('div');
@@ -3966,8 +4071,10 @@ function wireFxHandsSyncListeners() {
             if (toggle) {
                 toggle.addEventListener('change', function() {
                     var cfg = _ensureFxHandsSync(eName);
+                    releaseFxControl(eName, cfg);
                     cfg.enabled = toggle.checked;
-                    cfg._baseValue = null;
+                    const target = document.getElementById('fx-hsync-param-' + eName);
+                    if (target?.selectedIndex >= 0) cfg.paramIndex = Number(target.value);
                     section.classList.toggle('collapsed', !cfg.enabled);
                     var label = section.querySelector('.sync-label');
                     if (label) label.classList.toggle('active', cfg.enabled);
@@ -3997,8 +4104,8 @@ function wireFxHandsSyncListeners() {
             if (paramSel) {
                 paramSel.addEventListener('change', function() {
                     var cfg = _ensureFxHandsSync(eName);
+                    releaseFxControl(eName, cfg);
                     cfg.paramIndex = parseInt(paramSel.value) || 0;
-                    cfg._baseValue = null;
                     _saveFxHandsSync();
                 });
             }
@@ -4159,6 +4266,11 @@ function wireFxHandsSyncListeners() {
             handFrameMode.value = _handFrameMode;
             handFrameMode.addEventListener('change', function() {
                 _handFrameMode = this.value;
+                _handLastTime = -Infinity;
+                _handFrameActive = false;
+                _handFrameRect = _handFrameCorners = null;
+                _handFrameGraceCounter = 0;
+                if (handsEnabled && _handFrameMode !== 'off') _updateHandFrame();
                 _handFrameCycleStart = 0;  // reset cycle timer
                 _saveHandFrame();
             });

@@ -91,7 +91,12 @@
             let input;
             if (c.type === 'selector') { input = document.createElement('select'); for (const o of c.opts || []) { const opt = document.createElement('option'); opt.value = o.v; opt.textContent = o.l; input.append(opt); } input.value = document.querySelector(`#${c.cid} .active`)?.dataset.value || input.options[0]?.value; }
             else { input = document.createElement('input'); input.type = c.type === 'slider' ? 'range' : c.type === 'toggle' ? 'checkbox' : 'color'; const original = document.getElementById(c.sid || c.cid || c.tid); if (c.type === 'slider') { input.min = c.min; input.max = c.max; input.step = c.step || 1; } if (original) { input.value = original.value; input.checked = original.checked; } }
-            const actual = P.controlValue(n.id,c); if (actual !== undefined) { input.value = actual; if (c.type === 'toggle') input.checked = !!actual; }
+            // The original range already shows the user's value in slider units.
+            // Reading back the live signal here would also lose the tenths scale.
+            if (c.type !== 'slider') {
+                const actual = P.controlValue(n.id,c);
+                if (actual !== undefined) { input.value = actual; if (c.type === 'toggle') input.checked = !!actual; }
+            }
             const output = document.createElement('output'); output.textContent = input.type === 'range' ? input.value : '';
             input.onfocus = () => { input.dataset.before = JSON.stringify(P.snapshot()); };
             input.oninput = () => {
