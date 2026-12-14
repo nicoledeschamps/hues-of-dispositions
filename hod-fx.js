@@ -332,9 +332,9 @@ function applyDithering() {
             const k = pick[row + ((rx / px) | 0)];
             if (strength >= 1) { pix[i] = pr[k]; pix[i + 1] = pg[k]; pix[i + 2] = pb[k]; }
             else {
-                pix[i] = pix[i] * keep + pr[k] * strength + 0.5;   // Uint8ClampedArray rounds and clamps
-                pix[i + 1] = pix[i + 1] * keep + pg[k] * strength + 0.5;
-                pix[i + 2] = pix[i + 2] * keep + pb[k] * strength + 0.5;
+                pix[i] = pix[i] * keep + pr[k] * strength;   // Uint8ClampedArray rounds to nearest and clamps
+                pix[i + 1] = pix[i + 1] * keep + pg[k] * strength;
+                pix[i + 2] = pix[i + 2] * keep + pb[k] * strength;
             }
         }
     }
