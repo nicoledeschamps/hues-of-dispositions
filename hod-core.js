@@ -1744,6 +1744,7 @@ let mediaRecorder = null;
 let recordedChunks = [];
 let isRecording = false;
 let lastRecordedBlob = null;
+let lastRecordedSong = null;   // the orbit song a recording was made to (never inside the file)
 let lastRecordedSavedAs = '';   // name of the file a take was written to while recording, if any
 let recordingPacer = null;   // Render Settings frame rate: decides which screen frames go into the recording
 let lastRecordedExt = 'webm';
@@ -5586,7 +5587,11 @@ function beginRecording(exportSet, mimeType, file, extraNote) {
     recordingVideoTrack = canvasStream.getVideoTracks()[0];
 
     let combinedStream;
-    if (audioLoaded && audioContext && audioGainNode) {
+    // A song from your orbit stays out of the file: it plays beside the piece on your orbit page instead.
+    const takeSong = typeof orbitSongIsTheSound === 'function' && orbitSongIsTheSound() ? { ...window._hodOrbitSong } : null;
+    if (takeSong) {
+        combinedStream = canvasStream;
+    } else if (audioLoaded && audioContext && audioGainNode) {
         recordingAudioDest = audioContext.createMediaStreamDestination();
         audioGainNode.connect(recordingAudioDest);
         const audioTrack = recordingAudioDest.stream.getAudioTracks()[0];
@@ -5630,13 +5635,14 @@ function beginRecording(exportSet, mimeType, file, extraNote) {
             // a file take: hand on the saved file (read from disk, not memory) so Save and Add to orbit still work
             if (file && res.kept) { try { blob = await file.handle.getFile(); } catch (e) { blob = null; } }
             lastRecordedBlob = blob && blob.size ? blob : null;
+            lastRecordedSong = lastRecordedBlob ? takeSong : null;
             lastRecordedExt = ext;
             lastRecordedSavedAs = file && res.kept ? file.name : '';   // already on disk: Save mustn't download a second copy
             if (ui.btnSave) ui.btnSave.style.borderColor = '#e5e5e5';
             let tbSaveEl = document.getElementById('tb-save');
             if (tbSaveEl) tbSaveEl.style.borderColor = '#e5e5e5';
             if (!window.HODExport) return;
-            const note = recordingStopNote ? recordingStopNote + ' · ' : '';
+            const note = (recordingStopNote ? recordingStopNote + ' · ' : '') + (takeSong ? 'no sound in the file: ' + (takeSong.name || 'your song') + ' plays beside it on your orbit · ' : '');
             recordingStopNote = '';
             HODExport.syncButtons(isRecording, !!lastRecordedBlob && !lastRecordedSavedAs);
             if (file && res.error && res.kept) HODExport.say(`${note}saving stopped part way · ${file.name} keeps the first ${HODExport.mb(res.bytes)}`);

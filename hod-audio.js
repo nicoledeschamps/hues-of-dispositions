@@ -16,6 +16,28 @@ function initAudioContext() {
 function handleAudioFile(event) {
     const file = event.target.files[0];
     if (!file) return;
+    window._hodOrbitSong = null; // your own file: it goes into recordings as before
+    useSongBlob(file, file.name);
+}
+
+// A song from your orbit (hod-orbit.js): its 30-second preview, fetched as a file so beats and the timeline
+// work the same as an uploaded song. While it is the sound, recordings leave it out (see startRecording):
+// on your orbit page the piece plays it from Spotify or Apple beside the video instead.
+async function useOrbitSong(song, clipUrl) {
+    const res = await fetch(clipUrl, { credentials: 'omit' });
+    if (!res.ok) throw new Error('preview ' + res.status);
+    const blob = await res.blob();
+    if (!blob.size || /^(text\/|application\/(json|xml))/.test(blob.type || '')) throw new Error('not audio'); // an error page, not a song
+    const label = (song.name || 'a song') + ' · ' + (song.provider === 'spotify' ? 'spotify' : 'apple music') + ' preview';
+    useSongBlob(blob, label);
+    window._hodOrbitSong = { provider: song.provider, id: song.id, country: song.country || '', name: song.name || '', clip: clipUrl };
+}
+// Is a song from your orbit what drives (and would be heard in) a recording right now?
+function orbitSongIsTheSound() {
+    return !!window._hodOrbitSong && audioLoaded && !micActive && !(typeof videoAudioActive !== 'undefined' && videoAudioActive);
+}
+
+function useSongBlob(file, name) {
     initAudioContext();
 
     // Switching to a file source — tear down any live mic/video-audio first so their
@@ -30,12 +52,12 @@ function handleAudioFile(event) {
     if (audioGainNode) { try { audioGainNode.disconnect(); } catch(e){} }
     if (audioObjectUrl) { URL.revokeObjectURL(audioObjectUrl); }
 
-    ui.audioName.innerText = file.name;
-    window._audioFileName = file.name;  // Save for restore after mic/video stop
+    ui.audioName.innerText = name;
+    window._audioFileName = name;  // Save for restore after mic/video stop
     // Set tooltip for truncated names on both the container and the name element
-    ui.audioName.title = file.name;
+    ui.audioName.title = name;
     let audioContainer = document.getElementById('audio-input-container');
-    if (audioContainer) audioContainer.title = file.name;
+    if (audioContainer) audioContainer.title = name;
     const url = URL.createObjectURL(file);
     audioObjectUrl = url;
 

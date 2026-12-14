@@ -101,7 +101,8 @@
             put($('studio-signal-name'), audioLoaded ? source : 'No sound connected');
             put($('studio-db'), audioLoaded ? level + '%' : '');
             put($('studio-signal-note'), !audioLoaded ? (usingWebcam ? 'Add a song or turn on the mic above.' : 'Add a song, turn on the mic, or use video sound above.') :
-                audioSync ? 'Pick what moves, then choose the part of the music to follow.' : 'Turn on sync to drive tracking with sound. Individual effect connections still work.');
+                (typeof orbitSongIsTheSound === 'function' && orbitSongIsTheSound() ? 'A song from your orbit: it moves the picture but stays out of recordings, and plays beside your piece on your orbit page. ' : '') +
+                (audioSync ? 'Pick what moves, then choose the part of the music to follow.' : 'Turn on sync to drive tracking with sound. Individual effect connections still work.'));
         }
     }
 
