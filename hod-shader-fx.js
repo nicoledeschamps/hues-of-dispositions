@@ -1461,6 +1461,46 @@ void main() {
     fragColor = vec4(mix(current.rgb, result, u_opacity), 1.0);
 }`;
 
+// ── Dots: a rotated grid of black dots on a white veil, bigger where the picture is darker ──
+// Same rule as the CPU version (hod-fx.js applyDots): the grid turns around the video's middle, each dot reads the
+// brightness under its centre, radius = scale * 0.45 * (1 - brightness), dots under 0.3 px are left out.
+const FRAG_DOTS = `#version 300 es
+precision highp float;
+in vec2 v_texCoord;
+uniform sampler2D u_texture;
+uniform vec2 u_resolution;
+uniform vec4 u_videoRect;     // video area: x, y (from the bottom), width, height, all 0..1
+uniform float u_scale;        // grid step in canvas pixels
+uniform float u_angle;        // radians
+uniform float u_veil;         // white veil 0..1 (Opacity)
+uniform float u_opacity;
+out vec4 fragColor;
+
+void main() {
+    vec4 orig = texture(u_texture, v_texCoord);
+    vec2 res = u_resolution;
+    // the part of the video on the canvas, in pixels from the top-left (as the CPU's visible bounds)
+    vec2 a = vec2(u_videoRect.x, 1.0 - u_videoRect.y - u_videoRect.w) * res;
+    vec2 b = a + u_videoRect.zw * res;
+    a = max(a, vec2(0.0)); b = min(b, res);
+    vec2 p = vec2(v_texCoord.x, 1.0 - v_texCoord.y) * res;
+    if (p.x < a.x || p.y < a.y || p.x > b.x || p.y > b.y) { fragColor = orig; return; }
+    vec2 c = (a + b) * 0.5;
+    float half_ = max(b.x - a.x, b.y - a.y) * 0.75;
+    float cs = cos(u_angle), sn = sin(u_angle);
+    vec2 d = p - c;
+    vec2 local = vec2(d.x * cs + d.y * sn, -d.x * sn + d.y * cs);
+    vec2 g = -half_ + floor((local + half_) / u_scale + 0.5) * u_scale;   // nearest dot centre on the grid
+    vec2 at = vec2(g.x * cs - g.y * sn, g.x * sn + g.y * cs) + c;          // ...on the canvas
+    vec2 texel = clamp(floor(at), vec2(0.0), res - 1.0) + 0.5;
+    vec3 under = texture(u_texture, vec2(texel.x / res.x, 1.0 - texel.y / res.y)).rgb;
+    float bri = dot(under, vec3(0.299, 0.587, 0.114));
+    float r = u_scale * 0.45 * (1.0 - bri);
+    float cover = r > 0.3 ? clamp(r - length(local - g) + 0.5, 0.0, 1.0) : 0.0;
+    vec3 col = mix(mix(orig.rgb, vec3(1.0), u_veil), vec3(0.0), cover);
+    fragColor = vec4(mix(orig.rgb, col, u_opacity), 1.0);
+}`;
+
 // ── GPU Pixel Sort shader ────────────────────────────────────
 const FRAG_PXSORT_GPU = `#version 300 es
 precision highp float;
@@ -2296,7 +2336,7 @@ const SHADER_CHAIN_ORDER = [
     // Persistent-FBO effects (post-overlay, need history from fully-processed frame)
     'datamosh', 'feedback', 'timewarp', 'freeze',
     // Hybrid → shader
-    'halftone', 'ascii',
+    'halftone', 'ascii', 'dots',
     // Draw → shader
     'scanlines', 'vignette',
 ];
@@ -2461,6 +2501,12 @@ function registerCoreShaderEffects() {
             shaderFX.setUniform('ascii','u_invert',asciiInvert ? 1 : 0);
             shaderFX.setUniform('ascii','u_edgeLimit',asciiEdges > 0 ? asciiEdgeLimit(asciiEdges) : 1000);
             shaderFX.setUniform('ascii','u_colorMode',{ mono:0, color:1, green:2, amber:3, cyan:4 }[asciiColorMode] ?? 0);
+        }},
+        { name:'dots', frag:FRAG_DOTS, sync:()=>{
+            const d = typeof pixelDensity === 'function' ? pixelDensity() : 1;
+            shaderFX.setUniform('dots','u_scale',Math.max(2, dotsScale) * d);
+            shaderFX.setUniform('dots','u_angle',dotsAngle * Math.PI / 180);
+            shaderFX.setUniform('dots','u_veil',dotsOpacity / 100);
         }},
         { name:'pixel', frag:FRAG_PIXELATE, sync:()=>{
             shaderFX.setUniform('pixel','u_size',Math.max(2,pixelSize));

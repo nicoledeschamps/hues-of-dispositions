@@ -420,63 +420,45 @@ function applyHalftone() {
     pop();
 }
 
+// Pixel sort: runs of pixels whose brightness is between Low and High (more than 3 long) are sorted dark to light,
+// along every other row (or column). Each pixel is one number: brightness * 2^21 + its place in the run, so a plain
+// numeric sort gives exactly the old order (ties keep their order) without making an object per pixel.
+const PXSORT_PLACE = 2097152;   // 2^21, more than any run
+let _pxsortBuf = { keys: new Float64Array(0), cols: new Uint32Array(0) };
 function applyPixelSort() {
-    let d = pixelDensity();
-    let totalW = width * d;
-    let sX = Math.floor(videoX * d);
-    let eX = Math.floor((videoX + videoW) * d);
-    let sY = Math.floor(videoY * d);
-    let eY = Math.floor((videoY + videoH) * d);
+    const pix = pixels, d = pixelDensity(), totalW = width * d;
+    const sX = Math.floor(videoX * d), eX = Math.floor((videoX + videoW) * d);
+    const sY = Math.floor(videoY * d), eY = Math.floor((videoY + videoH) * d);
     let lo = pxsortLo, hi = pxsortHi;
-    if (lo >= hi) { let tmp = lo; lo = hi; hi = tmp; }
+    if (lo >= hi) { const t = lo; lo = hi; hi = t; }
+    const vertical = pxsortDir === 'vertical';
+    const lines = vertical ? eX - sX : eY - sY, len = vertical ? eY - sY : eX - sX;
+    if (lines <= 0 || len <= 0) return;
+    const stride = vertical ? totalW * 4 : 4;
+    if (_pxsortBuf.keys.length < len) _pxsortBuf = { keys: new Float64Array(len), cols: new Uint32Array(len) };
+    const keys = _pxsortBuf.keys, cols = _pxsortBuf.cols;
 
-    if (pxsortDir === 'vertical') {
-        for (let x = sX; x < eX; x += 2) {
-            let run = [], positions = [];
-            for (let y = sY; y <= eY; y++) {
-                let idx = (x + y * totalW) * 4;
-                let bri = 0.299 * pixels[idx] + 0.587 * pixels[idx+1] + 0.114 * pixels[idx+2];
-                if (bri > lo && bri < hi && y < eY) {
-                    run.push({ r: pixels[idx], g: pixels[idx+1], b: pixels[idx+2], bri });
-                    positions.push(y);
-                } else {
-                    if (run.length > 3) {
-                        run.sort((a, b) => a.bri - b.bri);
-                        for (let i = 0; i < run.length; i++) {
-                            let idx2 = (x + positions[i] * totalW) * 4;
-                            pixels[idx2] = run[i].r;
-                            pixels[idx2+1] = run[i].g;
-                            pixels[idx2+2] = run[i].b;
-                        }
-                    }
-                    run = [];
-                    positions = [];
-                }
-            }
+    const sortRun = (base, start, n) => {
+        for (let j = 0, i = base + start * stride; j < n; j++, i += stride) {
+            const r = pix[i], g = pix[i + 1], b = pix[i + 2];
+            keys[j] = (299 * r + 587 * g + 114 * b) * PXSORT_PLACE + j;
+            cols[j] = r | (g << 8) | (b << 16);
         }
-    } else {
-        for (let y = sY; y < eY; y += 2) {
-            let run = [], positions = [];
-            for (let x = sX; x <= eX; x++) {
-                let idx = (x + y * totalW) * 4;
-                let bri = 0.299 * pixels[idx] + 0.587 * pixels[idx+1] + 0.114 * pixels[idx+2];
-                if (bri > lo && bri < hi && x < eX) {
-                    run.push({ r: pixels[idx], g: pixels[idx+1], b: pixels[idx+2], bri });
-                    positions.push(x);
-                } else {
-                    if (run.length > 3) {
-                        run.sort((a, b) => a.bri - b.bri);
-                        for (let i = 0; i < run.length; i++) {
-                            let idx2 = (positions[i] + y * totalW) * 4;
-                            pixels[idx2] = run[i].r;
-                            pixels[idx2+1] = run[i].g;
-                            pixels[idx2+2] = run[i].b;
-                        }
-                    }
-                    run = [];
-                    positions = [];
-                }
-            }
+        const sorted = keys.subarray(0, n).sort();
+        for (let j = 0, i = base + start * stride; j < n; j++, i += stride) {
+            const c = cols[sorted[j] % PXSORT_PLACE];
+            pix[i] = c & 255; pix[i + 1] = (c >> 8) & 255; pix[i + 2] = (c >> 16) & 255;
+        }
+    };
+
+    for (let l = 0; l < lines; l += 2) {
+        const base = vertical ? (sX + l + sY * totalW) * 4 : (sX + (sY + l) * totalW) * 4;
+        let start = -1;
+        for (let k = 0, i = base; k <= len; k++, i += stride) {
+            let inside = false;
+            if (k < len) { const bri = 0.299 * pix[i] + 0.587 * pix[i + 1] + 0.114 * pix[i + 2]; inside = bri > lo && bri < hi; }
+            if (inside) { if (start < 0) start = k; }
+            else if (start >= 0) { if (k - start > 3) sortRun(base, start, k - start); start = -1; }
         }
     }
 }
@@ -653,81 +635,84 @@ function applyChromatic() {
     }
 }
 
+// Atkinson with Pixel size above 1: the same diffusion on a grid of blocks (each read at its middle), then every
+// block filled with its colour. 4x fewer steps at size 2, 9x at 3: chunky like an early Mac screen, and quick.
+function atkinsonBlocks(pix, totalW, sx, sy, W, H, px, T, div, strength, color) {
+    const gw = Math.ceil(W / px), gh = Math.ceil(H / px), ch = color ? 3 : 1, half = Math.floor(px / 2);
+    const out = new Uint8Array(gw * gh * ch);
+    let r0 = new Float64Array((gw + 4) * ch), r1 = new Float64Array((gw + 4) * ch), r2 = new Float64Array((gw + 4) * ch);
+    for (let gy = 0; gy < gh; gy++) {
+        const row = (sy + Math.min(gy * px + half, H - 1)) * totalW;
+        for (let gx = 0; gx < gw; gx++) {
+            const i = (sx + Math.min(gx * px + half, W - 1) + row) * 4;
+            for (let c = 0; c < ch; c++) {
+                const k = (gx + 1) * ch + c;
+                const src = color ? pix[i + c] : 0.299 * pix[i] + 0.587 * pix[i + 1] + 0.114 * pix[i + 2];
+                const v = src + r0[k], nv = v > T ? 255 : 0, err = (v - nv) / div;
+                r0[k + ch] += err; r0[k + 2 * ch] += err; r1[k - ch] += err; r1[k] += err; r1[k + ch] += err; r2[k] += err;
+                out[(gy * gw + gx) * ch + c] = nv;
+            }
+        }
+        const t = r0; r0 = r1; r1 = r2; r2 = t; r2.fill(0);
+    }
+    const keep = 1 - strength, full = strength >= 1;
+    for (let y = 0; y < H; y++) {
+        const by = (y / px) | 0, orow = by * gw, start = (sx + (sy + y) * totalW) * 4;
+        // at full strength every row of a block row is the same: write the first, copy it down
+        if (full && y % px !== 0) { const from = (sx + (sy + y - 1) * totalW) * 4; pix.copyWithin(start, from, from + W * 4); continue; }
+        let i = start;
+        for (let x = 0; x < W; x++, i += 4) {
+            const o = (orow + ((x / px) | 0)) * ch;
+            const r = out[o], g = color ? out[o + 1] : r, b = color ? out[o + 2] : r;
+            if (full) { pix[i] = r; pix[i + 1] = g; pix[i + 2] = b; }
+            else { pix[i] = pix[i] * keep + r * strength; pix[i + 1] = pix[i + 1] * keep + g * strength; pix[i + 2] = pix[i + 2] * keep + b * strength; }
+        }
+    }
+}
+
+// Atkinson: each pixel becomes black or white (per channel in COLOR), and 1/divisor of its error goes to six
+// neighbours: two to the right, three below, one two rows down (Spread sets the divisor, 12 to 6). Three rolling
+// rows of error instead of a copy of the picture, and each pixel is written as soon as it is decided.
+let _atkRows = null;
 function applyAtkinson() {
-    let d = pixelDensity();
-    let totalW = width * d;
-    let sx = Math.floor(videoX * d);
-    let ex = Math.floor((videoX + videoW) * d);
-    let sy = Math.floor(videoY * d);
-    let ey = Math.floor((videoY + videoH) * d);
-    let regionW = ex - sx;
-    let regionH = ey - sy;
-    let thresh = atkinsonThreshold;
-    let errDiv = Math.round(map(atkinsonSpread, 0, 100, 12, 6));
-    let strength = atkinsonStrength / 100;
-
-    function diffuse(ch) {
-        for (let ry = 0; ry < regionH; ry++) {
-            for (let rx = 0; rx < regionW; rx++) {
-                let i = rx + ry * regionW;
-                let old = ch[i];
-                let nv = old > thresh ? 255 : 0;
-                ch[i] = nv;
-                let err = (old - nv) / errDiv;
-                if (rx + 1 < regionW) ch[i + 1] += err;
-                if (rx + 2 < regionW) ch[i + 2] += err;
-                if (ry + 1 < regionH) {
-                    if (rx - 1 >= 0) ch[i + regionW - 1] += err;
-                    ch[i + regionW] += err;
-                    if (rx + 1 < regionW) ch[i + regionW + 1] += err;
+    const pix = pixels, d = pixelDensity(), totalW = width * d;
+    const sx = Math.floor(videoX * d), ex = Math.floor((videoX + videoW) * d);
+    const sy = Math.floor(videoY * d), ey = Math.floor((videoY + videoH) * d);
+    const W = ex - sx, H = ey - sy;
+    if (W <= 0 || H <= 0) return;
+    const thresh = atkinsonThreshold, div = Math.round(map(atkinsonSpread, 0, 100, 12, 6));
+    const strength = atkinsonStrength / 100, keep = 1 - strength, full = strength >= 1;
+    const color = atkinsonColorMode !== 'bw', ch = color ? 3 : 1;
+    const size = (W + 4) * ch;   // one spare cell on the left, three on the right
+    if (!_atkRows || _atkRows[0].length < size) _atkRows = [0, 1, 2].map(() => new Float64Array(size));
+    let [r0, r1, r2] = _atkRows;
+    r0.fill(0, 0, size); r1.fill(0, 0, size); r2.fill(0, 0, size);
+    const T = thresh;
+    const px = Math.max(1, Math.round(atkinsonPixel)) * d;
+    if (px > 1) { atkinsonBlocks(pix, totalW, sx, sy, W, H, px, T, div, strength, color); return; }
+    for (let y = 0; y < H; y++) {
+        let i = (sx + (sy + y) * totalW) * 4;
+        if (!color) {
+            for (let e = 1; e <= W; e++, i += 4) {
+                const v = 0.299 * pix[i] + 0.587 * pix[i + 1] + 0.114 * pix[i + 2] + r0[e];
+                const nv = v > T ? 255 : 0, err = (v - nv) / div;
+                r0[e + 1] += err; r0[e + 2] += err; r1[e - 1] += err; r1[e] += err; r1[e + 1] += err; r2[e] += err;
+                if (full) { pix[i] = nv; pix[i + 1] = nv; pix[i + 2] = nv; }
+                else { const m = nv * strength; pix[i] = pix[i] * keep + m; pix[i + 1] = pix[i + 1] * keep + m; pix[i + 2] = pix[i + 2] * keep + m; }
+            }
+        } else {
+            for (let e = 3; e <= W * 3; e += 3, i += 4) {
+                for (let c = 0; c < 3; c++) {
+                    const k = e + c, v = pix[i + c] + r0[k];
+                    const nv = v > T ? 255 : 0, err = (v - nv) / div;
+                    r0[k + 3] += err; r0[k + 6] += err; r1[k - 3] += err; r1[k] += err; r1[k + 3] += err; r2[k] += err;
+                    pix[i + c] = full ? nv : pix[i + c] * keep + nv * strength;
                 }
-                if (ry + 2 < regionH) ch[i + regionW * 2] += err;
             }
         }
+        const t = r0; r0 = r1; r1 = r2; r2 = t; r2.fill(0, 0, size);
     }
-
-    if (atkinsonColorMode === 'bw') {
-        let gray = getScratchFloat(regionW * regionH);
-        for (let ry = 0; ry < regionH; ry++) {
-            for (let rx = 0; rx < regionW; rx++) {
-                let idx = ((sx + rx) + (sy + ry) * totalW) * 4;
-                gray[rx + ry * regionW] = 0.299 * pixels[idx] + 0.587 * pixels[idx + 1] + 0.114 * pixels[idx + 2];
-            }
-        }
-        diffuse(gray);
-        for (let ry = 0; ry < regionH; ry++) {
-            for (let rx = 0; rx < regionW; rx++) {
-                let idx = ((sx + rx) + (sy + ry) * totalW) * 4;
-                let val = Math.max(0, Math.min(255, Math.round(gray[rx + ry * regionW])));
-                pixels[idx] = Math.round(pixels[idx]*(1-strength) + val*strength);
-                pixels[idx+1] = Math.round(pixels[idx+1]*(1-strength) + val*strength);
-                pixels[idx+2] = Math.round(pixels[idx+2]*(1-strength) + val*strength);
-            }
-        }
-    } else {
-        let sz = regionW * regionH;
-        let rCh = getScratchFloat(sz);
-        let gCh = getScratchFloat2(sz);
-        let bCh = getScratchFloat3(sz);
-        for (let ry = 0; ry < regionH; ry++) {
-            for (let rx = 0; rx < regionW; rx++) {
-                let idx = ((sx + rx) + (sy + ry) * totalW) * 4;
-                rCh[rx + ry * regionW] = pixels[idx];
-                gCh[rx + ry * regionW] = pixels[idx + 1];
-                bCh[rx + ry * regionW] = pixels[idx + 2];
-            }
-        }
-        [rCh, gCh, bCh].forEach(diffuse);
-        for (let ry = 0; ry < regionH; ry++) {
-            for (let rx = 0; rx < regionW; rx++) {
-                let idx = ((sx + rx) + (sy + ry) * totalW) * 4;
-                let i = rx + ry * regionW;
-                pixels[idx] = Math.round(pixels[idx]*(1-strength) + Math.max(0,Math.min(255,Math.round(rCh[i])))*strength);
-                pixels[idx+1] = Math.round(pixels[idx+1]*(1-strength) + Math.max(0,Math.min(255,Math.round(gCh[i])))*strength);
-                pixels[idx+2] = Math.round(pixels[idx+2]*(1-strength) + Math.max(0,Math.min(255,Math.round(bCh[i])))*strength);
-            }
-        }
-    }
+    _atkRows = [r0, r1, r2];
 }
 
 function applyScanlines() {
