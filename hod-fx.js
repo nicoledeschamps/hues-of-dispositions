@@ -480,81 +480,110 @@ function applyPixelSort() {
     }
 }
 
-// ASCII effect: cached offscreen rendering — only re-renders every 3 frames
+// ASCII. The graphics-card version (hod-shader-fx.js) is the one normally used; this one runs when the
+// card can't. Both share asciiRamp(): each character set sorted from least to most ink, measured by drawing
+// the characters, so dark areas always get sparse characters and bright areas dense ones whatever the set.
+const ASCII_FONT = '"Commit Mono", "SF Mono", Menlo, Consolas, monospace';
+const ASCII_EDGE_CHARS = '-/|\\'; // outline characters by edge direction: flat, rising, upright, falling
+const _asciiRampCache = new Map();
+function asciiRamp(charset) {
+    const key = charset + '|' + (document.fonts && document.fonts.check('16px "Commit Mono"') ? 'cm' : 'fb');
+    if (_asciiRampCache.has(key)) return _asciiRampCache.get(key);
+    const chars = [...new Set(Array.from(charset))];
+    const c = document.createElement('canvas'); c.width = 32; c.height = 48;
+    const g = c.getContext('2d', { willReadFrequently: true });
+    const inkOf = (ch) => {
+        g.clearRect(0, 0, 32, 48); g.fillStyle = '#fff'; g.font = 'bold 40px ' + ASCII_FONT;
+        g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText(ch, 16, 25);
+        const d = g.getImageData(0, 0, 32, 48).data; let sum = 0;
+        for (let i = 3; i < d.length; i += 4) sum += d[i];
+        return sum;
+    };
+    const ramp = chars.map(ch => ({ ch, ink: ch.trim() === '' || ch === '⠀' ? 0 : inkOf(ch) }))
+        .sort((a, b) => a.ink - b.ink).map(x => x.ch);
+    if (ramp[0] !== ' ' && ramp[0] !== '⠀') ramp.unshift(' '); // darkest areas stay empty
+    const result = ramp.join('');
+    _asciiRampCache.set(key, result);
+    return result;
+}
+// Edges setting (1..100) -> how strong a Sobel edge between cells must be to become an outline character.
+// A clean black/white edge measures 4; at the default 40 the limit is about 1 (a clear edge of ~25%).
+function asciiEdgeLimit(edges) { return 0.15 + (1 - edges / 100) * 1.5; }
+// Gradient direction (degrees 0..180, y pointing down) -> outline character slot in ASCII_EDGE_CHARS.
+// The outline runs across the gradient: a left-right change is an upright edge '|', an up-down change
+// a flat edge '-', a change towards bottom-right (45) a rising edge '/', towards bottom-left (135) '\'.
+function asciiEdgeSlot(a) { return a < 22.5 || a >= 157.5 ? 2 : a < 67.5 ? 1 : a < 112.5 ? 0 : 3; }
+// Tone of one cell after the Contrast setting, 0..1.
+function asciiTone(bri255) {
+    const t = ((bri255 / 255) - 0.5) * (asciiContrast / 100) + 0.5;
+    return Math.max(0, Math.min(1, asciiInvert ? 1 - t : t));
+}
+
 let _asciiCache = null;
 
 function applyASCII() {
-    let chars = ASCII_CHARSETS[asciiCharSet] || ASCII_CHARSETS.classic;
-    if (asciiInvert) chars = chars.split('').reverse().join('');
+    const chars = asciiRamp(ASCII_CHARSETS[asciiCharSet] || ASCII_CHARSETS.classic);
 
     // Read the current composition, including upstream effects in Patch,
     // the camera mirror and crop. An unchanged raw clip can have a new look.
-    // Sample from video via small offscreen canvas (NOT loadPixels)
-    let cellSz = asciiCellSize;
-    let cols = Math.min(Math.floor(videoW / cellSz), 200);
-    let rows = Math.min(Math.floor(videoH / cellSz), 120);
+    let cellW = asciiCellSize, cellH = Math.round(asciiCellSize * 1.5);
+    let cols = Math.min(Math.floor(videoW / cellW), 240);
+    let rows = Math.min(Math.floor(videoH / cellH), 160);
     if (cols < 2 || rows < 2) return;
 
-    // Downsample video to grid resolution
     if (!_asciiCache) _asciiCache = document.createElement('canvas');
     if (!_asciiCache._grid) _asciiCache._grid = document.createElement('canvas');
-
     let grid = _asciiCache._grid;
-    if (grid.width !== cols || grid.height !== rows) {
-        grid.width = cols; grid.height = rows;
-    }
+    if (grid.width !== cols || grid.height !== rows) { grid.width = cols; grid.height = rows; }
     let gctx = grid.getContext('2d', { willReadFrequently: true });
     const density = pixelDensity();
     gctx.clearRect(0, 0, cols, rows);
     gctx.drawImage(p5Canvas, videoX * density, videoY * density, videoW * density, videoH * density, 0, 0, cols, rows);
     let sData = gctx.getImageData(0, 0, cols, rows).data;
 
-    // Render ASCII to offscreen cache canvas
-    // The capped grid must still cover a 4K frame at the smallest cell size.
     const stepX = videoW / cols, stepY = videoH / rows;
     if (_asciiCache.width !== Math.round(videoW)) _asciiCache.width = Math.round(videoW);
     if (_asciiCache.height !== Math.round(videoH)) _asciiCache.height = Math.round(videoH);
     let actx = _asciiCache.getContext('2d');
     actx.fillStyle = '#000';
     actx.fillRect(0, 0, _asciiCache.width, _asciiCache.height);
+    actx.font = 'bold ' + Math.min(stepX / 0.6, stepY) + 'px ' + ASCII_FONT;
+    actx.textAlign = 'center';
+    actx.textBaseline = 'middle';
 
-    let fontSize = Math.min(stepX, stepY) * 1.2;
-    actx.font = fontSize + 'px Courier New';
-    actx.textAlign = 'left';
-    actx.textBaseline = 'top';
+    const lum = new Float32Array(cols * rows);
+    for (let i = 0; i < cols * rows; i++) lum[i] = 0.299 * sData[i * 4] + 0.587 * sData[i * 4 + 1] + 0.114 * sData[i * 4 + 2];
+    const edgeLimit = asciiEdges > 0 ? asciiEdgeLimit(asciiEdges) : Infinity;
+    const L = (c, r) => lum[Math.max(0, Math.min(rows - 1, r)) * cols + Math.max(0, Math.min(cols - 1, c))] / 255;
 
     let lastFill = '';
     for (let r = 0; r < rows; r++) {
         for (let c = 0; c < cols; c++) {
             let si = (r * cols + c) * 4;
             let pr = sData[si], pg = sData[si + 1], pb = sData[si + 2];
-            let bri = 0.299 * pr + 0.587 * pg + 0.114 * pb;
-            let ci = Math.floor(bri / 255 * (chars.length - 0.01));
-            ci = Math.max(0, Math.min(ci, chars.length - 1));
-            let ch = chars[ci];
-
-            let fill;
-            if (asciiColorMode === 'color') {
-                fill = 'rgb(' + pr + ',' + pg + ',' + pb + ')';
-            } else if (asciiColorMode === 'green') {
-                let v = Math.round(bri);
-                fill = 'rgb(0,' + v + ',0)';
-            } else if (asciiColorMode === 'amber') {
-                let v = Math.round(bri);
-                fill = 'rgb(' + v + ',' + Math.round(v * 0.75) + ',0)';
-            } else if (asciiColorMode === 'cyan') {
-                let v = Math.round(bri);
-                fill = 'rgb(0,' + v + ',' + v + ')';
-            } else {
-                let v = Math.round(bri);
-                fill = 'rgb(' + v + ',' + v + ',' + v + ')';
+            let tone = asciiTone(asciiColorMode === 'color' ? Math.max(pr, pg, pb) : lum[r * cols + c]);
+            let ch = chars[Math.min(chars.length - 1, Math.floor(tone * chars.length))];
+            if (edgeLimit !== Infinity) {
+                const gx = (L(c+1,r-1) + 2*L(c+1,r) + L(c+1,r+1)) - (L(c-1,r-1) + 2*L(c-1,r) + L(c-1,r+1));
+                const gy = (L(c-1,r+1) + 2*L(c,r+1) + L(c+1,r+1)) - (L(c-1,r-1) + 2*L(c,r-1) + L(c+1,r-1));
+                if (Math.hypot(gx, gy) > edgeLimit) {
+                    const a = (Math.atan2(gy, gx) * 180 / Math.PI + 180) % 180; // gradient direction
+                    ch = ASCII_EDGE_CHARS[asciiEdgeSlot(a)];
+                    tone = Math.max(tone, 0.75);
+                }
             }
+            if (ch === ' ' || ch === '⠀') continue;
+            let v = Math.round(tone * 255), fill;
+            if (asciiColorMode === 'color') fill = 'rgb(' + pr + ',' + pg + ',' + pb + ')';
+            else if (asciiColorMode === 'green') fill = 'rgb(0,' + v + ',0)';
+            else if (asciiColorMode === 'amber') fill = 'rgb(' + v + ',' + Math.round(v * 0.75) + ',0)';
+            else if (asciiColorMode === 'cyan') fill = 'rgb(0,' + v + ',' + v + ')';
+            else fill = 'rgb(' + v + ',' + v + ',' + v + ')';
             if (fill !== lastFill) { actx.fillStyle = fill; lastFill = fill; }
-            actx.fillText(ch, c * stepX, r * stepY);
+            actx.fillText(ch, (c + 0.5) * stepX, (r + 0.5) * stepY);
         }
     }
 
-    // Draw cached result to main canvas
     let ctx = drawingContext;
     ctx.save();
     ctx.fillStyle = '#000';

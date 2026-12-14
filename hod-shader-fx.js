@@ -818,6 +818,77 @@ void main() {
 }`;
 
 
+// ── ASCII ────────────────────────────────────────────────────
+// Each cell of the video becomes one character. The characters are drawn once into u_glyphs (a row of
+// slots: the tone ramp, least ink first, then the outline characters - / | \), and stamped per cell.
+const FRAG_ASCII = `#version 300 es
+precision highp float;
+in vec2 v_texCoord;
+uniform sampler2D u_texture;
+uniform sampler2D u_glyphs;
+uniform vec2 u_resolution;
+uniform vec4 u_videoRect;     // video area: x, y (from the bottom), width, height, all 0..1
+uniform float u_cell;         // cell width in canvas pixels (height is 1.5x)
+uniform float u_rampCount;    // tone characters in u_glyphs
+uniform float u_atlasCount;   // all slots: tone characters + 4 outline characters
+uniform float u_contrast;     // 1 = as filmed
+uniform float u_invert;
+uniform float u_edgeLimit;    // Sobel strength that makes an outline; very large = off
+uniform float u_colorMode;    // 0 mono, 1 colour, 2 green, 3 amber, 4 cyan
+uniform float u_opacity;
+out vec4 fragColor;
+
+vec2 cellPx() { return vec2(u_cell, floor(u_cell * 1.5 + 0.5)); }
+vec2 vidPx() { return u_videoRect.zw * u_resolution; }
+// A point given in pixels from the video's top-left corner, as a texture coordinate.
+vec2 toUV(vec2 px) { vec2 r = px / vidPx(); return u_videoRect.xy + vec2(r.x, 1.0 - r.y) * u_videoRect.zw; }
+float lum(vec3 c) { return dot(c, vec3(0.299, 0.587, 0.114)); }
+float cellLum(vec2 cell) { return lum(texture(u_texture, toUV((cell + 0.5) * cellPx())).rgb); }
+
+void main() {
+    vec4 orig = texture(u_texture, v_texCoord);
+    vec2 rel = (v_texCoord - u_videoRect.xy) / u_videoRect.zw;
+    if (rel.x < 0.0 || rel.y < 0.0 || rel.x > 1.0 || rel.y > 1.0) { fragColor = orig; return; }
+    vec2 cp = cellPx();
+    vec2 p = vec2(rel.x, 1.0 - rel.y) * vidPx();
+    vec2 q = p / cp;
+    vec2 cell = floor(q);
+    vec2 local = fract(q);
+
+    // the cell's colour: four samples spread over it
+    vec2 o = cp * 0.25;
+    vec2 c0 = (cell + 0.5) * cp;
+    vec3 rgb = (texture(u_texture, toUV(c0 + vec2(-o.x, -o.y))).rgb + texture(u_texture, toUV(c0 + vec2(o.x, -o.y))).rgb +
+                texture(u_texture, toUV(c0 + vec2(-o.x, o.y))).rgb + texture(u_texture, toUV(c0 + vec2(o.x, o.y))).rgb) * 0.25;
+    // colour mode judges a cell by how strong its colour is, so a red flower isn't read as a dark hole
+    float base = u_colorMode > 0.5 && u_colorMode < 1.5 ? max(rgb.r, max(rgb.g, rgb.b)) : lum(rgb);
+    float t = clamp((base - 0.5) * u_contrast + 0.5, 0.0, 1.0);
+    if (u_invert > 0.5) t = 1.0 - t;
+    float slot = min(floor(t * u_rampCount), u_rampCount - 1.0);
+
+    if (u_edgeLimit < 100.0) {
+        float tl = cellLum(cell + vec2(-1, -1)), tc = cellLum(cell + vec2(0, -1)), tr = cellLum(cell + vec2(1, -1));
+        float ml = cellLum(cell + vec2(-1, 0)),                                    mr = cellLum(cell + vec2(1, 0));
+        float bl = cellLum(cell + vec2(-1, 1)),  bc = cellLum(cell + vec2(0, 1)),  br = cellLum(cell + vec2(1, 1));
+        float gx = (tr + 2.0 * mr + br) - (tl + 2.0 * ml + bl);
+        float gy = (bl + 2.0 * bc + br) - (tl + 2.0 * tc + tr);
+        if (length(vec2(gx, gy)) > u_edgeLimit) {
+            float a = mod(degrees(atan(gy, gx)) + 180.0, 180.0);
+            float e = (a < 22.5 || a >= 157.5) ? 2.0 : a < 67.5 ? 1.0 : a < 112.5 ? 0.0 : 3.0; // | / - \
+            slot = u_rampCount + e;
+            t = max(t, 0.75);
+        }
+    }
+
+    // smooth sampling of the character without seams at cell borders
+    vec2 dx = dFdx(q) * vec2(1.0 / u_atlasCount, 1.0), dy = dFdy(q) * vec2(1.0 / u_atlasCount, 1.0);
+    float ink = textureGrad(u_glyphs, vec2((slot + local.x) / u_atlasCount, local.y), dx, dy).r;
+
+    vec3 tint = u_colorMode < 0.5 ? vec3(t) : u_colorMode < 1.5 ? rgb : u_colorMode < 2.5 ? vec3(0.0, t, 0.0)
+              : u_colorMode < 3.5 ? vec3(t, t * 0.75, 0.0) : vec3(0.0, t, t);
+    fragColor = vec4(mix(orig.rgb, tint * ink, u_opacity), 1.0);
+}`;
+
 // ═══════════════════════════════════════════════════════════════
 // Phase 2.5 — 10 Additional Effects + Blend Modes
 // ═══════════════════════════════════════════════════════════════
@@ -1815,6 +1886,12 @@ class ShaderFXPipeline {
         }
     }
 
+    // An extra picture an effect reads besides the video (ASCII's characters). Bound from texture unit 1 up.
+    setTexture(effectName, uniformName, texture) {
+        const entry = this.programs.get(effectName);
+        if (entry) (entry.textures || (entry.textures = {}))[uniformName] = texture;
+    }
+
     setEffectChain(effectNames) {
         this.effectChain = effectNames.filter(n => this.programs.has(n));
     }
@@ -1846,6 +1923,16 @@ class ShaderFXPipeline {
             gl.uniform1f(entry.uniforms['u_opacity'].location, opacity);
         if (entry.uniforms['u_reseedMax'])
             gl.uniform1f(entry.uniforms['u_reseedMax'].location, window.HODFlashSafe ? HODFlashSafe.reseedMax() : 0);
+        if (entry.textures) {
+            let unit = 1;
+            for (const name in entry.textures) {
+                if (!entry.uniforms[name] || !entry.textures[name]) continue;
+                gl.activeTexture(gl.TEXTURE0 + unit);
+                gl.bindTexture(gl.TEXTURE_2D, entry.textures[name]);
+                gl.uniform1i(entry.uniforms[name].location, unit++);
+            }
+            gl.activeTexture(gl.TEXTURE0);
+        }
         gl.bindVertexArray(this.quadVAO);
         gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
         gl.bindVertexArray(null);
@@ -2188,7 +2275,7 @@ const SHADER_CHAIN_ORDER = [
     // Persistent-FBO effects (post-overlay, need history from fully-processed frame)
     'datamosh', 'feedback', 'timewarp', 'freeze',
     // Hybrid → shader
-    'halftone',
+    'halftone', 'ascii',
     // Draw → shader
     'scanlines', 'vignette',
 ];
@@ -2198,6 +2285,36 @@ const SHADER_EFFECT_REGISTRY = {};
 function _hexToGL(hex) {
     hex = hex || '#000000';
     return [parseInt(hex.slice(1,3),16)/255, parseInt(hex.slice(3,5),16)/255, parseInt(hex.slice(5,7),16)/255];
+}
+
+// ASCII characters for the GPU: one slot per character (32 x 48 px), the sorted tone ramp then the four
+// outline characters. Rebuilt only when the character set (or the font finishing loading) changes.
+let _asciiAtlas = null;
+function _asciiGlyphAtlas() {
+    const gl = shaderFX.gl;
+    if (!gl || typeof asciiRamp !== 'function') return null;
+    const ramp = asciiRamp(ASCII_CHARSETS[asciiCharSet] || ASCII_CHARSETS.classic);
+    const fontReady = !!(document.fonts && document.fonts.check('16px "Commit Mono"'));
+    const key = ramp + '|' + fontReady;
+    if (_asciiAtlas && _asciiAtlas.key === key && _asciiAtlas.gl === gl) return _asciiAtlas;
+    const chars = Array.from(ramp + ASCII_EDGE_CHARS), W = 32, H = 48;
+    const c = document.createElement('canvas'); c.width = W * chars.length; c.height = H;
+    const g = c.getContext('2d');
+    g.fillStyle = '#000'; g.fillRect(0, 0, c.width, H);
+    g.fillStyle = '#fff'; g.font = 'bold 46px ' + ASCII_FONT; g.textAlign = 'center'; g.textBaseline = 'middle';
+    chars.forEach((ch, i) => g.fillText(ch, i * W + W / 2, H / 2 + 2));
+    const texture = (_asciiAtlas && _asciiAtlas.gl === gl && _asciiAtlas.texture) || gl.createTexture();
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_2D, texture);
+    gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, c);
+    gl.generateMipmap(gl.TEXTURE_2D);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    _asciiAtlas = { key, gl, texture, ramp: Array.from(ramp).length, slots: chars.length };
+    return _asciiAtlas;
 }
 
 function registerCoreShaderEffects() {
@@ -2311,6 +2428,18 @@ function registerCoreShaderEffects() {
             shaderFX.setUniform('emboss','u_angle',embossAngle*Math.PI/180);
             shaderFX.setUniform('emboss','u_strength',embossStrength/100);
             shaderFX.setUniform('emboss','u_colorMode',embossColor?1:0);
+        }},
+        { name:'ascii', frag:FRAG_ASCII, sync:()=>{
+            const atlas = _asciiGlyphAtlas();
+            if (!atlas) return;
+            shaderFX.setTexture('ascii', 'u_glyphs', atlas.texture);
+            shaderFX.setUniform('ascii','u_rampCount',atlas.ramp);
+            shaderFX.setUniform('ascii','u_atlasCount',atlas.slots);
+            shaderFX.setUniform('ascii','u_cell',Math.max(2, asciiCellSize * (typeof pixelDensity === 'function' ? pixelDensity() : 1)));
+            shaderFX.setUniform('ascii','u_contrast',asciiContrast / 100);
+            shaderFX.setUniform('ascii','u_invert',asciiInvert ? 1 : 0);
+            shaderFX.setUniform('ascii','u_edgeLimit',asciiEdges > 0 ? asciiEdgeLimit(asciiEdges) : 1000);
+            shaderFX.setUniform('ascii','u_colorMode',{ mono:0, color:1, green:2, amber:3, cyan:4 }[asciiColorMode] ?? 0);
         }},
         { name:'pixel', frag:FRAG_PIXELATE, sync:()=>{
             shaderFX.setUniform('pixel','u_size',Math.max(2,pixelSize));
@@ -2434,7 +2563,7 @@ function registerCoreShaderEffects() {
         shaderFX._blendProgram = shaderFX.programs.get('_blend');
     }
 
-    console.log('[ShaderFX] Registered ' + count + '/36 core effects + blend pass');
+    console.log('[ShaderFX] Registered ' + count + '/' + effects.length + ' core effects + blend pass');
     return count;
 }
 

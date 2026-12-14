@@ -110,6 +110,8 @@ let asciiCellSize = 10;
 let asciiColorMode = 'mono';
 let asciiCharSet = 'classic';
 let asciiInvert = false;
+let asciiContrast = 130;   // percent: 100 = as filmed, higher spreads tones across the whole character ramp
+let asciiEdges = 40;       // 0 = off; higher draws more outline characters ( / \ | _ ) along edges
 const ASCII_CHARSETS = {
     classic: ' .,:;+*?%S#@',
     blocks: ' ░▒▓█',
@@ -602,7 +604,7 @@ const FX_PARAM_MAP = {
     datamosh: [{v:'datamoshDecay',g:()=>datamoshDecay,s:v=>datamoshDecay=v},{v:'datamoshThreshold',g:()=>datamoshThreshold,s:v=>datamoshThreshold=v},{v:'datamoshIntensity',g:()=>datamoshIntensity,s:v=>datamoshIntensity=v},{v:'datamoshMode',g:()=>datamoshMode,s:v=>datamoshMode=v}],
     pxsortgpu: [{v:'pxsortgpuLo',g:()=>pxsortgpuLo,s:v=>pxsortgpuLo=v},{v:'pxsortgpuHi',g:()=>pxsortgpuHi,s:v=>pxsortgpuHi=v},{v:'pxsortgpuDir',g:()=>pxsortgpuDir,s:v=>pxsortgpuDir=v}],
     pixel: [{v:'pixelSize',g:()=>pixelSize,s:v=>pixelSize=v},{v:'pixelMode',g:()=>pixelMode,s:v=>pixelMode=v}],
-    ascii: [{v:'asciiCellSize',g:()=>asciiCellSize,s:v=>asciiCellSize=v},{v:'asciiColorMode',g:()=>asciiColorMode,s:v=>asciiColorMode=v},{v:'asciiCharSet',g:()=>asciiCharSet,s:v=>asciiCharSet=v},{v:'asciiInvert',g:()=>asciiInvert,s:v=>asciiInvert=v}],
+    ascii: [{v:'asciiCellSize',g:()=>asciiCellSize,s:v=>asciiCellSize=v},{v:'asciiColorMode',g:()=>asciiColorMode,s:v=>asciiColorMode=v},{v:'asciiCharSet',g:()=>asciiCharSet,s:v=>asciiCharSet=v},{v:'asciiInvert',g:()=>asciiInvert,s:v=>asciiInvert=v},{v:'asciiContrast',g:()=>asciiContrast,s:v=>asciiContrast=v},{v:'asciiEdges',g:()=>asciiEdges,s:v=>asciiEdges=v}],
     glitch: [{v:'glitchIntensity',g:()=>glitchIntensity,s:v=>glitchIntensity=v},{v:'glitchFreq',g:()=>glitchFreq,s:v=>glitchFreq=v},{v:'glitchMode',g:()=>glitchMode,s:v=>glitchMode=v},{v:'glitchChannelShift',g:()=>glitchChannelShift,s:v=>glitchChannelShift=v},{v:'glitchBlockSize',g:()=>glitchBlockSize,s:v=>glitchBlockSize=v},{v:'glitchSeed',g:()=>glitchSeed,s:v=>glitchSeed=v},{v:'glitchSpeed',g:()=>glitchSpeed,s:v=>glitchSpeed=v}],
     noise: [{v:'noiseIntensity',g:()=>noiseIntensity,s:v=>noiseIntensity=v},{v:'noiseScale',g:()=>noiseScale,s:v=>noiseScale=v},{v:'noiseColorMode',g:()=>noiseColorMode,s:v=>noiseColorMode=v},{v:'noiseAlgo',g:()=>noiseAlgo,s:v=>noiseAlgo=v}],
     grain: [{v:'grainIntensity',g:()=>grainIntensity,s:v=>grainIntensity=v},{v:'grainSize',g:()=>grainSize,s:v=>grainSize=v},{v:'grainColorMode',g:()=>grainColorMode,s:v=>grainColorMode=v}],
@@ -718,7 +720,7 @@ const FX_DEFAULTS = {
     halftone: {halfSpacing:6,halfColorMode:'bw',halfAngle:0,halfContrast:50,halfSpread:0,halfShape:'circle',halfInkColor:'#000000',halfPaperColor:'#ffffff',halfInverted:false},
     pxsort: {pxsortLo:30,pxsortHi:220,pxsortDir:'horizontal'},
     pixel: {pixelSize:8,pixelMode:'square'},
-    ascii: {asciiCellSize:10,asciiColorMode:'mono',asciiCharSet:'classic',asciiInvert:false},
+    ascii: {asciiCellSize:10,asciiColorMode:'mono',asciiCharSet:'classic',asciiInvert:false,asciiContrast:130,asciiEdges:40},
     glitch: {glitchIntensity:30,glitchFreq:20,glitchMode:'shift',glitchChannelShift:50,glitchBlockSize:50,glitchSeed:0,glitchSpeed:50},
     noise: {noiseIntensity:35,noiseScale:3,noiseColorMode:'mono',noiseAlgo:'random'},
     grain: {grainIntensity:50,grainSize:15,grainColorMode:'mono'},
@@ -1429,6 +1431,8 @@ const FX_UI_CONFIG = {
     ]},
     ascii: { label:'ASCII', controls:[
         {type:'slider',sid:'slider-ascii-cell',vid:'val-ascii-cell',label:'Cell Size',min:4,max:24,step:1,setter:v=>asciiCellSize=v},
+        {type:'slider',sid:'slider-ascii-contrast',vid:'val-ascii-contrast',label:'Contrast',min:50,max:300,step:5,setter:v=>asciiContrast=v},
+        {type:'slider',sid:'slider-ascii-edges',vid:'val-ascii-edges',label:'Edges',min:0,max:100,step:1,setter:v=>asciiEdges=v},
         {type:'selector',cid:'ascii-charset-buttons',label:'Charset',setter:v=>asciiCharSet=v,
          opts:[{v:'classic',l:'CLASSIC'},{v:'blocks',l:'BLOCKS'},{v:'dots',l:'DOTS'},{v:'binary',l:'BINARY'},{v:'braille',l:'BRAILLE'},{v:'symbols',l:'SYMBOLS'},{v:'katakana',l:'KATA'}]},
         {type:'selector',cid:'ascii-color-buttons',label:'Color',setter:v=>asciiColorMode=v,
