@@ -17,21 +17,26 @@ function handleAudioFile(event) {
     const file = event.target.files[0];
     if (!file) return;
     window._hodOrbitSong = null; // your own file: it goes into recordings as before
+    cancelOrbitSong();
     useSongBlob(file, file.name);
 }
 
 // A song from your orbit (hod-orbit.js): its 30-second preview, fetched as a file so beats and the timeline
 // work the same as an uploaded song. While it is the sound, recordings leave it out (see startRecording):
 // on your orbit page the piece plays it from Spotify or Apple beside the video instead.
-async function useOrbitSong(song, clipUrl) {
+async function useOrbitSong(song, clipUrl, isCurrent = () => true) {
     const res = await fetch(clipUrl, { credentials: 'omit' });
     if (!res.ok) throw new Error('preview ' + res.status);
     const blob = await res.blob();
+    if (!isCurrent()) return false; // you picked something else while it loaded: that choice wins
     if (!blob.size || /^(text\/|application\/(json|xml))/.test(blob.type || '')) throw new Error('not audio'); // an error page, not a song
     const label = (song.name || 'a song') + ' · ' + (song.provider === 'spotify' ? 'spotify' : 'apple music') + ' preview';
     useSongBlob(blob, label);
     window._hodOrbitSong = { provider: song.provider, id: song.id, country: song.country || '', name: song.name || '', clip: clipUrl };
+    return true;
 }
+// Any other sound you choose (a file, the mic, video sound) drops an orbit preview that is still loading.
+function cancelOrbitSong() { if (window.HodOrbit && typeof window.HodOrbit.cancelSong === 'function') window.HodOrbit.cancelSong(); }
 // Is a song from your orbit what drives (and would be heard in) a recording right now?
 function orbitSongIsTheSound() {
     return !!window._hodOrbitSong && audioLoaded && !micActive && !(typeof videoAudioActive !== 'undefined' && videoAudioActive);
@@ -969,6 +974,7 @@ function _restoreSavedFileAudioGraph() {
 // Wait for an actual stream before disconnecting the current song or video.
 // A late grant after selecting another source must release its tracks.
 async function startMicrophone() {
+    cancelOrbitSong();
     if (micActive) return true;
     if (micRequest) return null;
     initAudioContext();
@@ -1089,6 +1095,7 @@ function toggleVideoAudio() {
 }
 
 async function startVideoAudio() {
+    cancelOrbitSong();
     if (!videoEl || !videoEl.elt) {
         console.warn('[Audio] No video loaded — cannot use video audio');
         return;

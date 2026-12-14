@@ -124,10 +124,9 @@
       const clip = await orbit.songClip(song);
       if (ask !== songAsk) return;
       if (!clip) { note.textContent = `${song.name || 'this song'} has no preview · pick another`; return; }
-      if (typeof micActive !== 'undefined' && micActive && typeof stopMicrophone === 'function') stopMicrophone();
-      if (typeof videoAudioActive !== 'undefined' && videoAudioActive && typeof stopVideoAudio === 'function') stopVideoAudio();
-      await useOrbitSong(song, clip);
-      if (ask !== songAsk) return;
+      // (the mic or video sound is switched off only once the song has loaded, in useSongBlob)
+      const used = await useOrbitSong(song, clip, () => ask === songAsk);
+      if (!used || ask !== songAsk) return;
       closeSongs();
       if (window.HODExport) HODExport.say(`♪ ${song.name || 'your song'} · it moves the picture, but stays out of recordings: on your orbit page it plays beside the piece`);
     } catch (_) {
@@ -189,5 +188,5 @@
   }
 
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', () => { build(); buildSongs(); }); else { build(); buildSongs(); }
-  window.HodOrbit = { connected: () => Boolean(orbit), add, openSongs, songs: orbitSongs };
+  window.HodOrbit = { connected: () => Boolean(orbit), add, openSongs, songs: orbitSongs, cancelSong: () => { songAsk++; } };
 })();
