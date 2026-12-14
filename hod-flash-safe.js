@@ -1,8 +1,13 @@
 // Flash-safe mode: on by default. Every finished frame passes through here before the screen, a
-// recording or the projector sees it. Large areas of the picture may only change brightness (or
-// saturated red) slowly; a faster jump is blended with the frame before it, so a strobe becomes a
-// gentle fade. At 0.6 per second a 10% change takes a sixth of a second, which keeps any flashing
-// under 3 a second (the WCAG 2.3.1 limit). Ordinary movement inside an area is left alone.
+// recording or the projector sees it. The picture is split into nine areas. When an area flickers
+// (its brightness, or saturated red, swings one way by 10% and back again within a third of a
+// second: the start of a flash under WCAG 2.3.1) or jumps 10% or more in one frame, the frame is
+// blended with the one before it. A jump may then fade in at 0.6 per second; a flickering area at
+// 0.3 per second for the next second, so between two quick reversals (under a third of a second
+// apart) the picture can't swing 10%: a strobe becomes a gentle wobble and never reaches the screen
+// as a flash. Changes under 10% are never a flash (WCAG) and are left alone.
+// Ordinary movement and slow light changes are not flicker and pass straight through: holding them
+// back left a trail behind everything that moved (about 100 ms of lag on a camera).
 // Also used by: hod-audio.js (beat spacing), hod-core.js (FLASH overlay), hod-shader-fx.js (reseeds).
 (function () {
     'use strict';
@@ -14,6 +19,12 @@
     const RESEED_MAX = 3;        // random patterns (glitch, noise) re-roll at most 3 times a second
     const FLASH_ALPHA_MAX = 40;  // the beat FLASH overlay, out of 255 (was up to 160)
     const KEY = 'hod-flash-safe';
+    const FLASH_STEP = 0.1;       // WCAG: a flash is a pair of opposing changes of 10% or more
+    const QUICK_MS = 333;         // opposing changes closer than this are flicker (3 a second)
+    const FLICKER_HOLD_MS = 1000; // once an area flickers, keep the limit on for a second
+    const BIG_JUMP = 0.1;         // a single-frame jump this big (a flash's first half) is faded right away
+    const FLICKER_RATE = 0.3;     // while flickering: 0.3/s x 333 ms = under a 10% swing between reversals
+    const CATCH_UP = 0.02;        // keep fading until the picture is this close to the real one
 
     // Pure: region stats from RGBA samples. Returns [luma..., red...] per region, 0..1.
     function regionStats(data, w, h, cols = COLS, rows = ROWS) {
@@ -49,6 +60,54 @@
         return { luma: mix(shown.luma, next.luma), red: mix(shown.red, next.red) };
     }
 
+    // Per-area flicker memory for one channel: the furthest value reached in the current direction,
+    // that direction (+1 up, -1 down, 0 not yet moved) and when the last 10% change completed.
+    function makeTracker(n = COLS * ROWS) {
+        return { ext: new Float32Array(n).fill(NaN), dir: new Int8Array(n), lastT: new Float64Array(n).fill(-Infinity) };
+    }
+
+    // Feeds one frame's values (from the source, before any limiting). Returns true when an area
+    // reversed by FLASH_STEP within QUICK_MS of its previous change: that is flicker.
+    function trackFlicker(tr, values, t) {
+        let quick = false;
+        for (let k = 0; k < values.length; k++) {
+            const v = values[k];
+            if (Number.isNaN(tr.ext[k])) { tr.ext[k] = v; continue; }
+            const d = tr.dir[k];
+            if (d === 0) {
+                if (Math.abs(v - tr.ext[k]) >= FLASH_STEP) { tr.dir[k] = v > tr.ext[k] ? 1 : -1; tr.lastT[k] = t; tr.ext[k] = v; }
+            } else if ((d > 0 && v >= tr.ext[k]) || (d < 0 && v <= tr.ext[k])) {
+                tr.ext[k] = v; // still going the same way: remember how far
+            } else if (Math.abs(tr.ext[k] - v) >= FLASH_STEP) {
+                if (t - tr.lastT[k] < QUICK_MS) quick = true;
+                tr.dir[k] = -d; tr.lastT[k] = t; tr.ext[k] = v;
+            }
+        }
+        return quick;
+    }
+
+    function worstGap(a, b) {
+        let worst = 0;
+        for (let k = 0; k < b.luma.length; k++) worst = Math.max(worst, Math.abs(b.luma[k] - a.luma[k]), Math.abs(b.red[k] - a.red[k]));
+        return worst;
+    }
+
+    // One frame of the limiter, without a canvas: st keeps the trackers and what was last shown.
+    // Returns how much of the previous frame to keep (0 = show the new frame as it is).
+    function makeState() { return { luma: makeTracker(), red: makeTracker(), shown: null, flickerUntil: -Infinity, limiting: false }; }
+    function step(st, next, now, dt) {
+        const quickLuma = trackFlicker(st.luma, next.luma, now);
+        const quickRed = trackFlicker(st.red, next.red, now);
+        if (quickLuma || quickRed) st.flickerUntil = now + FLICKER_HOLD_MS;
+        if (!st.shown) { st.shown = next; return 0; }
+        const gap = worstGap(st.shown, next);
+        const limit = now < st.flickerUntil || gap > BIG_JUMP || (st.limiting && gap > CATCH_UP);
+        const hold = limit ? holdAmount(st.shown, next, dt, now < st.flickerUntil ? FLICKER_RATE : RATE) : 0;
+        st.limiting = hold > 0;
+        st.shown = hold > 0 ? blend(st.shown, next, hold) : next;
+        return hold;
+    }
+
     const readSetting = () => {
         try {
             const saved = localStorage.getItem(KEY);
@@ -58,14 +117,14 @@
         return true;
     };
 
-    let on = true, shown = null, held = null, heldCtx = null, sample = null, sampleCtx = null, last = 0;
+    let on = true, limiter = makeState(), held = null, heldCtx = null, sample = null, sampleCtx = null, last = 0;
     const state = { lastHold: 0, framesHeld: 0 };
 
-    function reset() { shown = null; }
+    function reset() { limiter = makeState(); }
 
     // Called at the end of draw(), after everything is on the canvas and before it is recorded.
     function apply(canvas) {
-        if (!on || !canvas || !canvas.width) { shown = null; return; }
+        if (!on || !canvas || !canvas.width) { limiter = makeState(); return; }
         const now = performance.now(), dt = last ? (now - last) / 1000 : 1 / 60; last = now;
         if (!sample) {
             sample = document.createElement('canvas'); sample.width = SAMPLE_W; sample.height = SAMPLE_H;
@@ -73,21 +132,18 @@
             held = document.createElement('canvas'); heldCtx = held.getContext('2d');
         }
         if (held.width !== canvas.width || held.height !== canvas.height) {
-            held.width = canvas.width; held.height = canvas.height; shown = null;
+            held.width = canvas.width; held.height = canvas.height; limiter = makeState();
         }
         sampleCtx.drawImage(canvas, 0, 0, SAMPLE_W, SAMPLE_H);
         const next = regionStats(sampleCtx.getImageData(0, 0, SAMPLE_W, SAMPLE_H).data, SAMPLE_W, SAMPLE_H);
         const ctx = canvas.getContext('2d');
-        if (shown) {
-            const hold = holdAmount(shown, next, dt);
-            state.lastHold = hold;
-            if (hold > 0) {
-                state.framesHeld++;
-                ctx.save(); ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.globalAlpha = hold; ctx.globalCompositeOperation = 'source-over';
-                ctx.drawImage(held, 0, 0); ctx.restore();
-                shown = blend(shown, next, hold);
-            } else shown = next;
-        } else shown = next;
+        const hold = step(limiter, next, now, dt);
+        state.lastHold = hold;
+        if (hold > 0) {
+            state.framesHeld++;
+            ctx.save(); ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.globalAlpha = hold; ctx.globalCompositeOperation = 'source-over';
+            ctx.drawImage(held, 0, 0); ctx.restore();
+        }
         heldCtx.globalCompositeOperation = 'copy';
         heldCtx.drawImage(canvas, 0, 0);
     }
@@ -136,7 +192,8 @@
 
     const api = {
         RATE, BEAT_GAP_MS, RESEED_MAX, FLASH_ALPHA_MAX,
-        regionStats, holdAmount, blend,
+        regionStats, holdAmount, blend, makeTracker, trackFlicker, makeState, step,
+        FLASH_STEP, QUICK_MS, FLICKER_HOLD_MS, BIG_JUMP, FLICKER_RATE,
         apply, reset, setOn,
         get on() { return on; }, state,
         beatGap: (ms) => (on ? Math.max(ms, BEAT_GAP_MS) : ms),

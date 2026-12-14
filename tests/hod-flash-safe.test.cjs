@@ -42,3 +42,93 @@ test('beat spacing and FLASH strength are capped while on', () => {
   assert.strictEqual(S.flashAlpha(160), S.FLASH_ALPHA_MAX);
   assert.strictEqual(S.reseedMax(), S.RESEED_MAX);
 });
+
+// --- Whole limiter, frame by frame (60 fps), as apply() runs it ---
+const one = (v, red = 0) => ({ luma: new Float32Array(9).fill(v), red: new Float32Array(9).fill(red) });
+function run(frames) {
+  const st = S.makeState(), out = [];
+  frames.forEach((next, f) => { const hold = S.step(st, next, f * 1000 / 60, 1 / 60); out.push({ hold, luma: st.shown.luma[0], red: st.shown.red[0] }); });
+  return out;
+}
+const swing = (out, from) => { const v = out.slice(from).map(o => o.luma); return Math.max(...v) - Math.min(...v); };
+
+test('something moving through an area passes untouched (no trail)', () => {
+  // brightness of one area rises 0.15 over half a second as a hand comes in, then falls as it leaves
+  const frames = []; for (let f = 0; f < 120; f++) frames.push(one(0.3 + 0.15 * Math.sin(Math.PI * Math.min(f, 60) / 60)));
+  assert.ok(run(frames).every(o => o.hold === 0));
+});
+
+test('a slow fade to white passes untouched', () => {
+  const frames = []; for (let f = 0; f < 180; f++) frames.push(one(f / 180));
+  assert.ok(run(frames).every(o => o.hold === 0));
+});
+
+test('an 8 Hz white/black strobe stays under a 10% swing with the whole limiter', () => {
+  const frames = []; for (let f = 0; f < 240; f++) frames.push(one(Math.floor(f / 4) % 2 ? 1 : 0));
+  const out = run(frames);
+  assert.strictEqual(flashes(out.map(o => o.luma)), 0);
+});
+
+test('a small 8 Hz strobe (15%) is softened from its very first change', () => {
+  const frames = []; for (let f = 0; f < 240; f++) frames.push(one(0.4 + (Math.floor(f / 4) % 2 ? 0.15 : 0)));
+  const out = run(frames);
+  assert.ok(out[4].hold > 0 && out[4].luma < 0.42, `first change got through: ${out[4].luma}`);
+  assert.ok(swing(out, 60) < 0.1, `swing ${swing(out, 60)}`);
+});
+
+test('a 3 Hz strobe (opposite changes 167 ms apart) is caught', () => {
+  const frames = []; for (let f = 0; f < 240; f++) frames.push(one(Math.floor(f / 10) % 2 ? 0.8 : 0.2));
+  const out = run(frames);
+  assert.ok(swing(out, 120) < 0.1, `swing ${swing(out, 120)}`);
+});
+
+test('a saturated red flicker is caught', () => {
+  const frames = []; for (let f = 0; f < 240; f++) frames.push(one(0.3, Math.floor(f / 4) % 2 ? 0.8 : 0));
+  const out = run(frames);
+  const reds = out.slice(120).map(o => o.red);
+  assert.ok(Math.max(...reds) - Math.min(...reds) < 0.1);
+});
+
+test('a sudden cut from black to white still fades in', () => {
+  const frames = []; for (let f = 0; f < 60; f++) frames.push(one(f < 10 ? 0 : 1));
+  const out = run(frames);
+  assert.ok(out[10].hold > 0.9 && out[10].luma < 0.02, 'cut not held');
+  assert.ok(out[59].luma < 0.6, 'cut was not held back enough');
+});
+
+test('after flicker stops the limit lets go without a jump', () => {
+  const frames = [];
+  for (let f = 0; f < 60; f++) frames.push(one(Math.floor(f / 4) % 2 ? 0.7 : 0.4)); // 1 s of flicker
+  for (let f = 0; f < 240; f++) frames.push(one(0.4));                             // then still
+  const out = run(frames);
+  for (let f = 1; f < out.length; f++) assert.ok(Math.abs(out[f].luma - out[f - 1].luma) <= 0.6 / 60 + 1e-6 || out[f].hold === 0 && Math.abs(out[f].luma - out[f - 1].luma) < 0.021, `jump at ${f}`);
+  assert.ok(Math.abs(out.at(-1).luma - 0.4) < 1e-6, 'never caught up');
+});
+
+// WCAG flashes on screen: changes of 10% or more that reverse direction. A slow one-way drift is not a flash.
+function flashes(values) {
+  const tr = S.makeTracker(1); let changes = 0;
+  values.forEach((v, f) => { const before = tr.dir[0]; S.trackFlicker(tr, [v], f * 1000 / 60); if (tr.dir[0] !== before) changes++; });
+  return Math.max(0, changes - 1) / 2; // the first 10% move only sets a direction; each pair after it is a flash
+}
+
+for (const hz of [2, 2.5, 3, 4, 6, 10, 15, 20, 30]) {
+  for (const amp of [0.12, 0.2, 0.5, 1]) {
+    test(`a ${hz} Hz strobe of ${amp * 100}% reaches the screen as no flash at all`, () => {
+      const half = 60 / hz / 2, frames = [];
+      for (let f = 0; f < 600; f++) frames.push(one(0.5 - amp / 2 + (Math.floor(f / half) % 2 ? amp : 0)));
+      const out = run(frames).map(o => o.luma);
+      assert.strictEqual(flashes(out), 0, `${flashes(out)} flashes in 10 s (source has ${flashes(frames.map(x => x.luma[0]))})`);
+    });
+  }
+}
+
+test('flicker under 10% is not a flash (WCAG) and passes as it is', () => {
+  const frames = []; for (let f = 0; f < 240; f++) frames.push(one(0.45 + (Math.floor(f / 4) % 2 ? 0.09 : 0)));
+  assert.ok(run(frames).every(o => o.hold === 0));
+});
+
+test('a strobe that stops reversing (1 Hz, slower than 3 a second) is not counted as flicker', () => {
+  const frames = []; for (let f = 0; f < 600; f++) frames.push(one(0.45 + 0.05 * Math.sin(2 * Math.PI * f / 60)));
+  assert.ok(run(frames).every(o => o.hold === 0));
+});
