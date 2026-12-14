@@ -1725,6 +1725,7 @@ class ShaderFXPipeline {
             this.sourceTexture = this._createTexture();
             this._initFramebuffers();
             this._initHistoryFBO();
+            _asciiAtlas = null; // its texture died with the old context: draw the characters again
             this.registerEffect('passthrough', VERT_PASSTHROUGH, FRAG_PASSTHROUGH);
             this.ready = true;
             // Re-register effects on restore
@@ -2236,6 +2237,7 @@ class ShaderFXPipeline {
     destroy() {
         if (!this.gl) return;
         const gl = this.gl;
+        if (_asciiAtlas && _asciiAtlas.gl === gl) { gl.deleteTexture(_asciiAtlas.texture); _asciiAtlas = null; }
         this.programs.forEach(({ program }) => gl.deleteProgram(program));
         this.programs.clear();
         gl.deleteTexture(this.sourceTexture);
@@ -2301,7 +2303,7 @@ function _asciiGlyphAtlas() {
     const c = document.createElement('canvas'); c.width = W * chars.length; c.height = H;
     const g = c.getContext('2d');
     g.fillStyle = '#000'; g.fillRect(0, 0, c.width, H);
-    g.fillStyle = '#fff'; g.font = 'bold 46px ' + ASCII_FONT; g.textAlign = 'center'; g.textBaseline = 'middle';
+    g.fillStyle = '#fff'; g.font = 'bold ' + ASCII_GLYPH_PX + 'px ' + ASCII_FONT; g.textAlign = 'center'; g.textBaseline = 'middle';
     chars.forEach((ch, i) => g.fillText(ch, i * W + W / 2, H / 2 + 2));
     const texture = (_asciiAtlas && _asciiAtlas.gl === gl && _asciiAtlas.texture) || gl.createTexture();
     gl.activeTexture(gl.TEXTURE0);

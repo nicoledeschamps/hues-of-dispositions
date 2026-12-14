@@ -925,7 +925,7 @@ const FX_PRESETS = {
         name:'Terminal', category:'digital',
         desc:'Green phosphor console',
         effects:{
-            ascii:{asciiCellSize:6,asciiColorMode:'green',asciiCharSet:'classic',asciiInvert:false},
+            ascii:{asciiCellSize:6,asciiColorMode:'green',asciiCharSet:'classic',asciiInvert:false,asciiContrast:150,asciiEdges:0},
             scanlines:{scanIntensity:25,scanCount:350,scanVertical:false},
             bloom:{bloomIntensity:40,bloomRadius:45,bloomThreshold:30,bloomSpread:60,bloomBlendMode:'additive',bloomExposure:105,bloomAnamorphic:false},
             noise:{noiseIntensity:15,noiseScale:1,noiseColorMode:'mono',noiseAlgo:'random'},

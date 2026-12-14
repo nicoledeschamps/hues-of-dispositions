@@ -485,6 +485,7 @@ function applyPixelSort() {
 // the characters, so dark areas always get sparse characters and bright areas dense ones whatever the set.
 const ASCII_FONT = '"Commit Mono", "SF Mono", Menlo, Consolas, monospace';
 const ASCII_EDGE_CHARS = '-/|\\'; // outline characters by edge direction: flat, rising, upright, falling
+const ASCII_GLYPH_PX = 46; // characters are measured and drawn at the same size, so the sort order matches what is shown
 const _asciiRampCache = new Map();
 function asciiRamp(charset) {
     const key = charset + '|' + (document.fonts && document.fonts.check('16px "Commit Mono"') ? 'cm' : 'fb');
@@ -493,8 +494,8 @@ function asciiRamp(charset) {
     const c = document.createElement('canvas'); c.width = 32; c.height = 48;
     const g = c.getContext('2d', { willReadFrequently: true });
     const inkOf = (ch) => {
-        g.clearRect(0, 0, 32, 48); g.fillStyle = '#fff'; g.font = 'bold 40px ' + ASCII_FONT;
-        g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText(ch, 16, 25);
+        g.clearRect(0, 0, 32, 48); g.fillStyle = '#fff'; g.font = 'bold ' + ASCII_GLYPH_PX + 'px ' + ASCII_FONT;
+        g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText(ch, 16, 26);
         const d = g.getImageData(0, 0, 32, 48).data; let sum = 0;
         for (let i = 3; i < d.length; i += 4) sum += d[i];
         return sum;
