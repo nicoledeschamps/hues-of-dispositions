@@ -230,110 +230,111 @@ function applySingleEffect(name) {
 // Effect functions (30 total)
 // ---------------------------------------------------------------------------
 
+// The palette Dither uses: the chosen one, evenly thinned to the Colors setting (a palette never gains colours).
+function ditherPaletteColors() {
+    const pal = PALETTES[ditherPalette] || PALETTES.bw;
+    const count = Math.max(2, Math.min(pal.length, Math.round(ditherColorCount)));
+    if (count >= pal.length) return pal;
+    const out = [];
+    for (let i = 0; i < count; i++) out.push(pal[Math.floor(i * pal.length / count)]);
+    return out;
+}
+
+// Redmean perceptual colour distance (much better than raw Euclidean): index of the nearest palette colour.
+function ditherNearest(pal, r, g, b) {
+    let minD = Infinity, best = 0;
+    for (let i = 0; i < pal.length; i++) {
+        const c = pal[i], dr = r - c[0], dg = g - c[1], db = b - c[2], rMean = (r + c[0]) / 2;
+        const dist = (2 + rMean / 256) * dr * dr + 4 * dg * dg + (2 + (255 - rMean) / 256) * db * db;
+        if (dist < minD) { minD = dist; best = i; }
+    }
+    return best;
+}
+
+// Nearest palette colour for every colour, worked out once per palette (64 steps a channel), so FLOYD
+// looks a colour up instead of measuring it against the palette for every pixel.
+let _ditherLut = { key: '', lut: null };
+function ditherLut(pal) {
+    const key = JSON.stringify(pal);
+    if (_ditherLut.key === key) return _ditherLut.lut;
+    const lut = new Uint8Array(64 * 64 * 64);
+    for (let r = 0; r < 64; r++) for (let g = 0; g < 64; g++) for (let b = 0; b < 64; b++)
+        lut[(r << 12) | (g << 6) | b] = ditherNearest(pal, r * 4 + 2, g * 4 + 2, b * 4 + 2);
+    _ditherLut = { key, lut };
+    return lut;
+}
+
+const DITHER_BAYER = {
+    2: [0,2,3,1],
+    4: [0,8,2,10,12,4,14,6,3,11,1,9,15,7,13,5],
+    8: [0,32,8,40,2,34,10,42,48,16,56,24,50,18,58,26,12,44,4,36,14,46,6,38,60,28,52,20,62,30,54,22,
+        3,35,11,43,1,33,9,41,51,19,59,27,49,17,57,25,15,47,7,39,13,45,5,37,63,31,55,23,61,29,53,21],
+};
+
+// Dither. The ordered styles normally run on the GPU (hod-shader-fx.js FRAG_DITHER); this is their stand-in
+// without WebGL 2, and FLOYD's only version. Both work block by block: Pixelation makes real blocks.
 function applyDithering() {
-    const bayer2 = [[0,2],[3,1]];
-    const bayer4 = [[0,8,2,10],[12,4,14,6],[3,11,1,9],[15,7,13,5]];
-    const bayer8 = [
-        [0,32,8,40,2,34,10,42],[48,16,56,24,50,18,58,26],
-        [12,44,4,36,14,46,6,38],[60,28,52,20,62,30,54,22],
-        [3,35,11,43,1,33,9,41],[51,19,59,27,49,17,57,25],
-        [15,47,7,39,13,45,5,37],[63,31,55,23,61,29,53,21]
-    ];
-    let d = pixelDensity();
-    let totalW = width * d;
-    let sx = Math.floor(videoX * d);
-    let ex = Math.floor((videoX + videoW) * d);
-    let sy = Math.floor(videoY * d);
-    let ey = Math.floor((videoY + videoH) * d);
-    let strength = ditherStrength / 100;
-    let pxScale = Math.max(1, Math.round(ditherPixelation));
+    const d = pixelDensity(), totalW = width * d;
+    const sx = Math.floor(videoX * d), ex = Math.floor((videoX + videoW) * d);
+    const sy = Math.floor(videoY * d), ey = Math.floor((videoY + videoH) * d);
+    const regionW = ex - sx, regionH = ey - sy;
+    if (regionW <= 0 || regionH <= 0) return;
+    const strength = ditherStrength / 100, keep = 1 - strength;
+    const px = Math.max(1, Math.round(ditherPixelation)) * d;
+    const gw = Math.ceil(regionW / px), gh = Math.ceil(regionH / px), half = Math.floor(px / 2);
+    const pal = ditherPaletteColors();
+    const pix = pixels;   // p5's global pixels is slow to reach: read it once
+    const pr = new Uint8Array(pal.length), pg = new Uint8Array(pal.length), pb = new Uint8Array(pal.length);
+    pal.forEach((c, k) => { pr[k] = c[0]; pg[k] = c[1]; pb[k] = c[2]; });
+    const pick = new Uint8Array(gw * gh);   // palette colour chosen for each block
 
-    // Get palette colors
-    let pal = PALETTES[ditherPalette] || PALETTES.bw;
-    // Limit to ditherColorCount
-    let colorCount = Math.max(2, Math.min(pal.length, ditherColorCount));
-    if (colorCount < pal.length) {
-        // Evenly sample from palette
-        let sampled = [];
-        for (let i = 0; i < colorCount; i++) sampled.push(pal[Math.floor(i * pal.length / colorCount)]);
-        pal = sampled;
-    }
-
-    // Redmean perceptual color distance (much better than raw Euclidean)
-    function nearestPalColor(r, g, b) {
-        let minD = Infinity, best = pal[0];
-        for (let c of pal) {
-            let dr = r-c[0], dg = g-c[1], db = b-c[2];
-            let rMean = (r + c[0]) / 2;
-            let dist = (2 + rMean/256) * dr*dr + 4 * dg*dg + (2 + (255-rMean)/256) * db*db;
-            if (dist < minD) { minD = dist; best = c; }
-        }
-        return best;
-    }
-
-    let algo = ditherAlgorithm;
-
-    if (algo === 'floyd') {
-        // Floyd-Steinberg error diffusion
-        let regionW = ex - sx, regionH = ey - sy;
-        let sz = regionW * regionH;
-        let rCh = getScratchFloat(sz);
-        let gCh = getScratchFloat2(sz);
-        let bCh = getScratchFloat3(sz);
-        for (let ry = 0; ry < regionH; ry += pxScale) {
-            for (let rx = 0; rx < regionW; rx += pxScale) {
-                let idx = ((sx+rx) + (sy+ry) * totalW) * 4;
-                let i = rx + ry * regionW;
-                rCh[i] = pixels[idx]; gCh[i] = pixels[idx+1]; bCh[i] = pixels[idx+2];
+    if (ditherAlgorithm === 'floyd') {
+        // Floyd-Steinberg: right 7/16, below-left 3/16, below 5/16, below-right 1/16. Two rows of error.
+        const lut = ditherLut(pal);
+        const col = new Int32Array(gw);   // where each block's colour is read, worked out once per frame
+        for (let gx = 0; gx < gw; gx++) col[gx] = (sx + Math.min(gx * px + half, regionW - 1)) * 4;
+        let cur = new Float32Array((gw + 2) * 3), next = new Float32Array((gw + 2) * 3);
+        const q = (v) => (v <= 0 ? 0 : v >= 255 ? 63 : (v >> 2));   // a channel as one of 64 steps
+        for (let gy = 0; gy < gh; gy++) {
+            const rowAt = (sy + Math.min(gy * px + half, regionH - 1)) * totalW * 4, out = gy * gw;
+            let carryR = 0, carryG = 0, carryB = 0;            // the 7/16 going right, kept in hand
+            next[0] = next[1] = next[2] = next[3] = next[4] = next[5] = 0;   // the rest of the row is set before it is added to
+            for (let gx = 0, e = 3; gx < gw; gx++, e += 3) {
+                const i = rowAt + col[gx];
+                const r = pix[i] + cur[e] + carryR, g = pix[i + 1] + cur[e + 1] + carryG, b = pix[i + 2] + cur[e + 2] + carryB;
+                const k = lut[(q(r) << 12) | (q(g) << 6) | q(b)];
+                pick[out + gx] = k;
+                const er = r - pr[k], eg = g - pg[k], eb = b - pb[k];
+                carryR = er * 0.4375; carryG = eg * 0.4375; carryB = eb * 0.4375;
+                next[e - 3] += er * 0.1875; next[e - 2] += eg * 0.1875; next[e - 1] += eb * 0.1875;
+                next[e] += er * 0.3125; next[e + 1] += eg * 0.3125; next[e + 2] += eb * 0.3125;
+                next[e + 3] = er * 0.0625; next[e + 4] = eg * 0.0625; next[e + 5] = eb * 0.0625;
             }
-        }
-        for (let ry = 0; ry < regionH; ry += pxScale) {
-            for (let rx = 0; rx < regionW; rx += pxScale) {
-                let i = rx + ry * regionW;
-                let nc = nearestPalColor(rCh[i], gCh[i], bCh[i]);
-                let er = rCh[i]-nc[0], eg = gCh[i]-nc[1], eb = bCh[i]-nc[2];
-                rCh[i]=nc[0]; gCh[i]=nc[1]; bCh[i]=nc[2];
-                // Distribute error: right 7/16, below-left 3/16, below 5/16, below-right 1/16
-                if (rx+pxScale<regionW) { let j=i+pxScale; rCh[j]+=er*7/16; gCh[j]+=eg*7/16; bCh[j]+=eb*7/16; }
-                if (ry+pxScale<regionH) {
-                    if (rx-pxScale>=0) { let j=i+regionW*pxScale-pxScale; rCh[j]+=er*3/16; gCh[j]+=eg*3/16; bCh[j]+=eb*3/16; }
-                    { let j=i+regionW*pxScale; rCh[j]+=er*5/16; gCh[j]+=eg*5/16; bCh[j]+=eb*5/16; }
-                    if (rx+pxScale<regionW) { let j=i+regionW*pxScale+pxScale; rCh[j]+=er/16; gCh[j]+=eg/16; bCh[j]+=eb/16; }
-                }
-            }
-        }
-        for (let ry = 0; ry < regionH; ry++) {
-            for (let rx = 0; rx < regionW; rx++) {
-                let idx = ((sx+rx) + (sy+ry) * totalW) * 4;
-                let si = (rx - rx%pxScale) + (ry - ry%pxScale) * regionW;
-                let or = pixels[idx], og = pixels[idx+1], ob = pixels[idx+2];
-                pixels[idx]   = Math.round(or*(1-strength) + Math.max(0,Math.min(255,rCh[si]))*strength);
-                pixels[idx+1] = Math.round(og*(1-strength) + Math.max(0,Math.min(255,gCh[si]))*strength);
-                pixels[idx+2] = Math.round(ob*(1-strength) + Math.max(0,Math.min(255,bCh[si]))*strength);
-            }
+            const t = cur; cur = next; next = t;
         }
     } else {
-        // Bayer ordered dithering (bayer2, bayer4, bayer8)
-        let matrix, mSize;
-        if (algo === 'bayer2') { matrix = bayer2; mSize = 2; }
-        else if (algo === 'bayer8') { matrix = bayer8; mSize = 8; }
-        else { matrix = bayer4; mSize = 4; } // bayer4 default + 'ordered'
-        let mMax = mSize * mSize;
-        for (let y = sy; y < ey; y++) {
-            for (let x = sx; x < ex; x++) {
-                let idx = (x + y * totalW) * 4;
-                let bx = Math.floor((x-sx)/pxScale) % mSize;
-                let by = Math.floor((y-sy)/pxScale) % mSize;
-                let threshold = (matrix[by][bx] / mMax) * 255;
-                let or = pixels[idx], og = pixels[idx+1], ob = pixels[idx+2];
-                let nc = nearestPalColor(
-                    or + (threshold - 128) * 0.5,
-                    og + (threshold - 128) * 0.5,
-                    ob + (threshold - 128) * 0.5
-                );
-                pixels[idx]   = Math.round(or*(1-strength) + nc[0]*strength);
-                pixels[idx+1] = Math.round(og*(1-strength) + nc[1]*strength);
-                pixels[idx+2] = Math.round(ob*(1-strength) + nc[2]*strength);
+        const n = ditherAlgorithm === 'bayer2' ? 2 : ditherAlgorithm === 'bayer8' ? 8 : 4; // 'ordered' = 4x4
+        const m = DITHER_BAYER[n], mMax = n * n;
+        for (let gy = 0; gy < gh; gy++) {
+            const y = sy + Math.min(gy * px + half, regionH - 1);
+            for (let gx = 0; gx < gw; gx++) {
+                const i = (sx + Math.min(gx * px + half, regionW - 1) + y * totalW) * 4;
+                const off = (m[(gy % n) * n + (gx % n)] / mMax * 255 - 128) * 0.5;
+                pick[gx + gy * gw] = ditherNearest(pal, pix[i] + off, pix[i + 1] + off, pix[i + 2] + off);
+            }
+        }
+    }
+
+    for (let ry = 0; ry < regionH; ry++) {
+        const row = Math.floor(ry / px) * gw;
+        let i = (sx + (sy + ry) * totalW) * 4;
+        for (let rx = 0; rx < regionW; rx++, i += 4) {
+            const k = pick[row + ((rx / px) | 0)];
+            if (strength >= 1) { pix[i] = pr[k]; pix[i + 1] = pg[k]; pix[i + 2] = pb[k]; }
+            else {
+                pix[i] = pix[i] * keep + pr[k] * strength + 0.5;   // Uint8ClampedArray rounds and clamps
+                pix[i + 1] = pix[i + 1] * keep + pg[k] * strength + 0.5;
+                pix[i + 2] = pix[i + 2] * keep + pb[k] * strength + 0.5;
             }
         }
     }

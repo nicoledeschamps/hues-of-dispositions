@@ -1034,44 +1034,63 @@ void main() {
     fragColor = vec4(mix(orig.rgb, result, u_opacity), 1.0);
 }`;
 
-// ── 25. Dither (Bayer + gamma correction) ────────────────────
+// ── 25. Dither: ordered (Bayer 2/4/8) onto a palette ──────────
+// Same rule as the CPU version (hod-fx.js applyDithering): each block is nudged by its Bayer threshold, then takes
+// the nearest palette colour by redmean distance, blended with the original by Strength. FLOYD stays on the CPU
+// (each pixel there waits for the error of the ones before it), see GPU_MISSING.
 const FRAG_DITHER = `#version 300 es
 precision highp float;
 in vec2 v_texCoord;
 uniform sampler2D u_texture;
 uniform vec2 u_resolution;
-uniform float u_strength;
-uniform float u_pixelation;
-uniform float u_colorCount;
+uniform vec4 u_videoRect;     // video area: x, y (from the bottom), width, height, all 0..1
+uniform float u_strength;     // 0..1 mix with the original
+uniform float u_pixelation;   // block size in canvas pixels
+uniform float u_matrix;       // 2, 4 or 8
+uniform float u_palCount;     // colours used (2..18)
+uniform vec3 u_pal[18];       // 0..255
 uniform float u_opacity;
 out vec4 fragColor;
-float bayer8(vec2 pos) {
-    const float m[64] = float[64](
-        0.0,32.0,8.0,40.0,2.0,34.0,10.0,42.0,
-        48.0,16.0,56.0,24.0,50.0,18.0,58.0,26.0,
-        12.0,44.0,4.0,36.0,14.0,46.0,6.0,38.0,
-        60.0,28.0,52.0,20.0,62.0,30.0,54.0,22.0,
-        3.0,35.0,11.0,43.0,1.0,33.0,9.0,41.0,
-        51.0,19.0,59.0,27.0,49.0,17.0,57.0,25.0,
-        15.0,47.0,7.0,39.0,13.0,45.0,5.0,37.0,
-        63.0,31.0,55.0,23.0,61.0,29.0,53.0,21.0);
-    int x = int(mod(pos.x, 8.0));
-    int y = int(mod(pos.y, 8.0));
-    return m[y * 8 + x] / 64.0;
+
+float bayer(ivec2 b, int n) {
+    if (n == 2) { const float m2[4] = float[4](0.0,2.0,3.0,1.0); return m2[b.y * 2 + b.x]; }
+    if (n == 4) { const float m4[16] = float[16](0.0,8.0,2.0,10.0, 12.0,4.0,14.0,6.0, 3.0,11.0,1.0,9.0, 15.0,7.0,13.0,5.0); return m4[b.y * 4 + b.x]; }
+    const float m8[64] = float[64](
+        0.0,32.0,8.0,40.0,2.0,34.0,10.0,42.0,  48.0,16.0,56.0,24.0,50.0,18.0,58.0,26.0,
+        12.0,44.0,4.0,36.0,14.0,46.0,6.0,38.0,  60.0,28.0,52.0,20.0,62.0,30.0,54.0,22.0,
+        3.0,35.0,11.0,43.0,1.0,33.0,9.0,41.0,   51.0,19.0,59.0,27.0,49.0,17.0,57.0,25.0,
+        15.0,47.0,7.0,39.0,13.0,45.0,5.0,37.0,  63.0,31.0,55.0,23.0,61.0,29.0,53.0,21.0);
+    return m8[b.y * 8 + b.x];
 }
+
 void main() {
     vec4 orig = texture(u_texture, v_texCoord);
-    vec2 px = floor(v_texCoord * u_resolution / u_pixelation) * u_pixelation;
-    vec4 sampled = texture(u_texture, (px + 0.5) / u_resolution);
-    // Gamma correction before dithering
-    float gamma = 1.6;
-    vec3 col = pow(sampled.rgb, vec3(gamma));
-    float bayerVal = bayer8(px) - 0.5;
-    float levels = max(1.0, u_colorCount - 1.0);
-    vec3 dithered = floor(col * levels + bayerVal * u_strength * 0.6 + 0.5) / levels;
-    // Reverse gamma
-    dithered = pow(dithered, vec3(1.0 / gamma));
-    fragColor = vec4(mix(orig.rgb, clamp(dithered, 0.0, 1.0), u_opacity), 1.0);
+    vec2 rel = (v_texCoord - u_videoRect.xy) / u_videoRect.zw;
+    if (rel.x < 0.0 || rel.y < 0.0 || rel.x > 1.0 || rel.y > 1.0) { fragColor = orig; return; }
+    vec2 vid = u_videoRect.zw * u_resolution;
+    vec2 p = floor(vec2(rel.x, 1.0 - rel.y) * vid);            // pixel from the video's top-left
+    float px = max(1.0, u_pixelation);
+    vec2 block = floor(p / px);
+    // the block's own colour (its middle), so Pixelation makes real blocks
+    vec2 mid = min(block * px + floor(px * 0.5), vid - 1.0) + 0.5;
+    vec2 uv = u_videoRect.xy + vec2(mid.x / vid.x, 1.0 - mid.y / vid.y) * u_videoRect.zw;
+    vec3 src = texture(u_texture, uv).rgb * 255.0;
+    int n = int(u_matrix + 0.5);
+    ivec2 b = ivec2(mod(block, float(n)));
+    float threshold = bayer(b, n) / float(n * n) * 255.0;
+    vec3 c = src + (threshold - 128.0) * 0.5;
+    // nearest palette colour, redmean distance (as the CPU version)
+    vec3 best = u_pal[0]; float bestD = 1e20;
+    int count = int(u_palCount + 0.5);
+    for (int i = 0; i < 18; i++) {
+        if (i >= count) break;
+        vec3 q = u_pal[i], d = c - q;
+        float rMean = (c.r + q.r) * 0.5;
+        float dist = (2.0 + rMean / 256.0) * d.r * d.r + 4.0 * d.g * d.g + (2.0 + (255.0 - rMean) / 256.0) * d.b * d.b;
+        if (dist < bestD) { bestD = dist; best = q; }
+    }
+    vec3 outc = mix(orig.rgb, best / 255.0, u_strength);
+    fragColor = vec4(mix(orig.rgb, outc, u_opacity), 1.0);
 }`;
 
 // ── 26. Swirl ────────────────────────────────────────────────
@@ -2472,9 +2491,14 @@ function registerCoreShaderEffects() {
             shaderFX.setUniform('wave','u_mode',modeIdx);
         }},
         { name:'dither', frag:FRAG_DITHER, sync:()=>{
+            const pal = ditherPaletteColors();
+            const flat = new Float32Array(18 * 3);
+            pal.forEach((c, i) => flat.set(c, i * 3));
+            shaderFX.setUniform('dither','u_pal[0]',flat);
+            shaderFX.setUniform('dither','u_palCount',pal.length);
+            shaderFX.setUniform('dither','u_matrix',ditherAlgorithm === 'bayer2' ? 2 : ditherAlgorithm === 'bayer8' ? 8 : 4);
             shaderFX.setUniform('dither','u_strength',ditherStrength/100);
-            shaderFX.setUniform('dither','u_pixelation',Math.max(1,ditherPixelation));
-            shaderFX.setUniform('dither','u_colorCount',Math.max(2,ditherColorCount));
+            shaderFX.setUniform('dither','u_pixelation',Math.max(1, Math.round(ditherPixelation)) * (typeof pixelDensity === 'function' ? pixelDensity() : 1));
         }},
         { name:'swirl', frag:FRAG_SWIRL, sync:()=>{
             shaderFX.setUniform('swirl','u_angle',swirlAngle*Math.PI/180);
@@ -2569,10 +2593,10 @@ function registerCoreShaderEffects() {
     return count;
 }
 
-// Some GPU versions don't have every setting yet (dither's colour and style; halftone's shape; hex pixels; CRT phosphor; glitch seed; noise style). When one of those is moved away
+// Some GPU versions don't have every setting yet (dither's FLOYD style; halftone's shape; hex pixels; CRT phosphor; glitch seed; noise style). When one of those is moved away
 // from its starting value, that effect runs on the CPU version, which has them all, so presets look as designed.
 const GPU_MISSING = {
-    dither:   () => true,   // the GPU dither ignores colour mode, so even its starting look came out in colour
+    dither:   () => ditherAlgorithm === 'floyd',   // error diffusion is one pixel after another: the CPU does it
     halftone: () => halfSpread !== 0 || halfShape !== 'circle',
     pixel:    () => pixelMode !== 'square',
     crt:      () => crtPhosphor !== 'none',
