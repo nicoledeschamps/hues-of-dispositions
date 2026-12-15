@@ -1501,6 +1501,285 @@ void main() {
     fragColor = vec4(mix(orig.rgb, col, u_opacity), 1.0);
 }`;
 
+// ── Remaps: four blurs and four bends that only move pixels around ──────────────────────
+// One shader for Motion / Radial / Zoom / Circ Blur, Polar→Rect, Rect→Polar, Reed Glass and Elastic Grid
+// (u_mode 0-7), each the same maths as its CPU version in hod-fx.js, worked in canvas pixels from the top-left
+// of the visible video, reading whole pixels (rounded) as the CPU does. The blurs run every pixel, not 2x2 blocks.
+const FRAG_REMAP = `#version 300 es
+precision highp float;
+in vec2 v_texCoord;
+uniform sampler2D u_texture;
+uniform vec2 u_resolution;
+uniform vec4 u_videoRect;
+uniform float u_mode, u_a, u_b, u_c, u_d, u_time, u_opacity;
+out vec4 fragColor;
+const float TAU = 6.28318530718;
+vec2 S, E;   // visible video: first pixel, one past the last
+vec3 px(vec2 q) {               // the pixel at q (rounded), held inside the video
+    q = clamp(floor(q + 0.5), S, E - 1.0);
+    return texelFetch(u_texture, ivec2(q.x, u_resolution.y - 1.0 - q.y), 0).rgb;
+}
+float ch(vec2 q, int c) { return px(q)[c]; }
+void main() {
+    vec4 orig = texture(u_texture, v_texCoord);
+    vec2 res = u_resolution;
+    vec2 a = vec2(u_videoRect.x, 1.0 - u_videoRect.y - u_videoRect.w) * res;
+    S = floor(max(a, vec2(0.0)));
+    E = floor(min(a + u_videoRect.zw * res, res));
+    vec2 p = vec2(floor(v_texCoord.x * res.x), floor((1.0 - v_texCoord.y) * res.y));
+    if (p.x < S.x || p.y < S.y || p.x >= E.x || p.y >= E.y) { fragColor = orig; return; }
+    vec2 size = E - S, c = (S + E) * 0.5, d = p - c;
+    int mode = int(u_mode + 0.5);
+    vec3 col = orig.rgb;
+    if (mode <= 3) {                                    // the blurs: 8 samples
+        float dist = length(d), ang = atan(d.y, d.x);
+        vec3 sum = vec3(0.0);
+        for (int k = 0; k < 8; k++) {
+            float f = float(k) / 7.0 - 0.5;
+            vec2 q;
+            if (mode == 0) q = p + vec2(cos(u_b), sin(u_b)) * (f * u_a);                 // motion: along an angle
+            else if (mode == 1) { float a2 = ang + f * u_a * 0.01; q = c + dist * vec2(cos(a2), sin(a2)); }   // radial: around the middle
+            else if (mode == 2) q = c + d * (1.0 + f * u_a * 0.15);                        // zoom: toward the middle
+            else { float a2 = ang + f * u_a * 0.08; q = c + dist * vec2(cos(a2), sin(a2)); }                  // circ
+            sum += px(q);
+        }
+        col = sum / 8.0;
+    } else if (mode == 4) {                             // polar → rect
+        vec2 n = (p - S) / size;
+        float ang = n.x * TAU + u_a, r = n.y * min(size.x, size.y) * 0.5;
+        vec2 q = floor(c + r * vec2(cos(ang), sin(ang)) + 0.5);
+        col = (q.x >= S.x && q.x < E.x && q.y >= S.y && q.y < E.y) ? px(q) : vec3(0.0);
+    } else if (mode == 5) {                             // rect → polar
+        float ang = atan(d.y, d.x) - u_a;
+        if (ang < 0.0) ang += TAU;
+        col = px(vec2(S.x + ang / TAU * size.x, S.y + length(d) / (min(size.x, size.y) * 0.5) * size.y));
+    } else if (mode == 6) {                             // reed glass: u_a rib width, u_b distortion
+        float rib = mod(p.x - S.x, u_a) / u_a;
+        float off = floor(sin(rib * 3.14159265359) * u_b * 0.3 + 0.5);
+        if (u_c > 0.5) col = vec3(ch(vec2(p.x + off, p.y), 0), ch(vec2(p.x + floor(off * 0.7 + 0.5), p.y), 1), ch(vec2(p.x + floor(off * 0.4 + 0.5), p.y), 2));
+        else col = px(vec2(p.x + off, p.y));
+    } else {                                            // elastic grid: u_a size, u_b warp, u_c speed, u_d animated
+        vec2 n = (p - S) / size;
+        float t = u_d > 0.5 ? u_time * 1.2 * u_c : 0.0; // was frameCount * speed * 0.02: the same at 60 fps, now steady at any speed
+        float ox = sin(n.y * u_a * 0.7 + t) * cos(n.x * u_a * 0.5 + t * 0.7) * u_b;
+        float oy = cos(n.x * u_a * 0.6 + t * 1.1) * sin(n.y * u_a * 0.8 + t * 0.5) * u_b;
+        col = px(p + vec2(ox, oy));
+    }
+    fragColor = vec4(mix(orig.rgb, col, u_opacity), 1.0);
+}`;
+
+// ── Palette: every pixel to the nearest palette colour (straight distance), mixed by Intensity ──
+const FRAG_PALETTE = `#version 300 es
+precision highp float;
+in vec2 v_texCoord;
+uniform sampler2D u_texture;
+uniform vec2 u_resolution;
+uniform vec4 u_videoRect;
+uniform vec3 u_pal[18];
+uniform float u_palCount, u_intensity, u_opacity;
+out vec4 fragColor;
+void main() {
+    vec4 orig = texture(u_texture, v_texCoord);
+    vec2 rel = (v_texCoord - u_videoRect.xy) / u_videoRect.zw;
+    if (rel.x < 0.0 || rel.y < 0.0 || rel.x > 1.0 || rel.y > 1.0) { fragColor = orig; return; }
+    vec3 c = orig.rgb * 255.0, best = u_pal[0]; float bestD = 1e20;
+    for (int i = 0; i < 18; i++) {
+        if (i >= int(u_palCount + 0.5)) break;
+        vec3 d = c - u_pal[i]; float dist = dot(d, d);
+        if (dist < bestD) { bestD = dist; best = u_pal[i]; }
+    }
+    vec3 col = mix(orig.rgb, best / 255.0, u_intensity);
+    fragColor = vec4(mix(orig.rgb, col, u_opacity), 1.0);
+}`;
+
+// Shared by LED and Print Stamp: the visible video in canvas pixels from the top-left, and a few helpers.
+const GLSL_CANVAS_PX = `
+vec2 cpS, cpE;
+void canvasArea() {
+    vec2 a = vec2(u_videoRect.x, 1.0 - u_videoRect.y - u_videoRect.w) * u_resolution;
+    cpS = max(a, vec2(0.0)); cpE = min(a + u_videoRect.zw * u_resolution, u_resolution);
+}
+vec2 canvasPx() { return vec2(v_texCoord.x, 1.0 - v_texCoord.y) * u_resolution; }
+vec3 colorAt(vec2 q) {          // the pixel under canvas point q (floored), as the CPU reads pixels[]
+    q = clamp(floor(q), vec2(0.0), u_resolution - 1.0) + 0.5;
+    return texture(u_texture, vec2(q.x / u_resolution.x, 1.0 - q.y / u_resolution.y)).rgb;
+}
+float hash12(vec2 p) { vec3 p3 = fract(vec3(p.xyx) * 0.1031); p3 += dot(p3, p3.yzx + 33.33); return fract((p3.x + p3.y) * p3.z); }
+float erfa(float x) { float x2 = x * x, a = 0.147; return sign(x) * sqrt(1.0 - exp(-x2 * (1.27324 + a * x2) / (1.0 + a * x2))); }
+`;
+
+// ── LED screen: coloured cells on black, each the colour under its middle; glow = the canvas shadow blur ──
+// Same layout as the CPU version (hod-fx.js applyLED). The glow is a Gaussian (sigma = blur / 2, as canvas
+// shadows are) of each cell, and cells are laid over one another in the order the CPU drew them.
+const FRAG_LED = `#version 300 es
+precision highp float;
+in vec2 v_texCoord;
+uniform sampler2D u_texture;
+uniform vec2 u_resolution;
+uniform vec4 u_videoRect;
+uniform float u_cell, u_gap, u_blur, u_bright, u_circle, u_d, u_opacity;   // u_cell, u_gap, u_blur in CSS px; u_d = pixel density
+out vec4 fragColor;
+${GLSL_CANVAS_PX}
+float shapeCover(vec2 q, vec2 o, float cs) {        // 0..1 of the cell shape at q (CSS px), cell top-left o
+    if (u_circle > 0.5) return clamp(cs * 0.5 - length(q - o - cs * 0.5) + 0.5, 0.0, 1.0);
+    vec2 h = vec2(cs * 0.5), r = vec2(cs * 0.15), dq = abs(q - o - h) - (h - r);
+    float sd = length(max(dq, 0.0)) + min(max(dq.x, dq.y), 0.0) - r.x;
+    return clamp(0.5 - sd, 0.0, 1.0);
+}
+float glowCover(vec2 q, vec2 o, float cs, float sig) {   // the cell's shape blurred (rounded corners ignored)
+    if (sig <= 0.0) return 0.0;
+    float k = 1.0 / (sig * 1.41421356);
+    if (u_circle > 0.5) { float r = length(q - o - cs * 0.5); return clamp(0.5 * (1.0 - erfa((r - cs * 0.5) * k)), 0.0, 1.0); }
+    vec2 a = (o - q) * k, b = (o + cs - q) * k;
+    return 0.25 * (erfa(b.x) - erfa(a.x)) * (erfa(b.y) - erfa(a.y));
+}
+void main() {
+    vec4 orig = texture(u_texture, v_texCoord);
+    canvasArea();
+    vec2 P = canvasPx();
+    if (P.x < cpS.x || P.y < cpS.y || P.x >= cpE.x || P.y >= cpE.y) { fragColor = orig; return; }
+    vec2 q = P / u_d;                                // CSS px, like the CPU drawing
+    vec2 start = floor(cpS / u_d);
+    float step = u_cell + u_gap;
+    vec2 cell = floor((q - start) / step);
+    vec3 col = vec3(0.0);                            // black screen
+    float sig = u_blur * 0.5;
+    for (int dy = -1; dy <= 1; dy++) for (int dx = -1; dx <= 1; dx++) {
+        vec2 c = cell + vec2(dx, dy);
+        if (c.x < 0.0 || c.y < 0.0) continue;
+        vec2 o = start + c * step;
+        if (o.x >= cpE.x / u_d || o.y >= cpE.y / u_d) continue;
+        vec3 cc = min(floor(colorAt((o + u_cell * 0.5) * u_d) * 255.0 * u_bright + 0.5), 255.0) / 255.0;
+        float g = glowCover(q, o, u_cell, sig);
+        col = mix(col, cc, g);                       // its glow, then the cell itself, over what is there
+        col = mix(col, cc, shapeCover(q, o, u_cell));
+    }
+    fragColor = vec4(mix(orig.rgb, col, u_opacity), 1.0);
+}`;
+
+// ── Print stamp: dark ink dots on paper, smaller where the picture is lighter, with grain ──
+// Same rule as the CPU version (hod-fx.js applyPrintStamp): one dot per Dot size, radius (1 - contrasted
+// brightness) * 0.48 * size, dots under 0.3 px left out, each nudged up to Grain px, plus faint specks. The nudges
+// and specks change every frame, as they did.
+const FRAG_PRINTSTAMP = `#version 300 es
+precision highp float;
+in vec2 v_texCoord;
+uniform sampler2D u_texture;
+uniform vec2 u_resolution;
+uniform vec4 u_videoRect;
+uniform float u_size, u_contrast, u_grain, u_d, u_time, u_opacity;
+out vec4 fragColor;
+${GLSL_CANVAS_PX}
+void main() {
+    vec4 orig = texture(u_texture, v_texCoord);
+    canvasArea();
+    vec2 P = canvasPx();
+    if (P.x < cpS.x || P.y < cpS.y || P.x >= cpE.x || P.y >= cpE.y) { fragColor = orig; return; }
+    vec2 q = P / u_d, start = cpS / u_d;
+    float frame = floor(u_time * 60.0);
+    vec3 paper = vec3(245.0, 240.0, 230.0) / 255.0, ink = vec3(20.0, 15.0, 10.0) / 255.0;
+    vec3 col = paper;
+    vec2 cell = floor((q - start) / u_size);
+    for (int dy = -1; dy <= 1; dy++) for (int dx = -1; dx <= 1; dx++) {
+        vec2 c = cell + vec2(dx, dy);
+        vec2 mid = start + (c + 0.5) * u_size;
+        if (c.x < 0.0 || c.y < 0.0 || mid.x - u_size * 0.5 >= cpE.x / u_d || mid.y - u_size * 0.5 >= cpE.y / u_d) continue;
+        float bri = dot(colorAt(mid * u_d), vec3(0.299, 0.587, 0.114));
+        bri = clamp(0.5 + (bri - 0.5) * u_contrast, 0.0, 1.0);
+        float r = (1.0 - bri) * u_size * 0.48;
+        if (r < 0.3) continue;
+        vec2 j = u_grain > 0.0 ? (vec2(hash12(c + frame * 1.31), hash12(c.yx + frame * 2.17)) - 0.5) * u_grain * 2.0 : vec2(0.0);
+        col = mix(col, ink, clamp(r - length(q - mid - j) + 0.5, 0.0, 1.0));
+    }
+    // specks: about min(200, grain * 500) a frame over the video, each up to 30 * grain / 255 dark
+    if (u_grain > 0.0) {
+        vec2 area = (cpE - cpS) / u_d;
+        float chance = min(200.0, floor(u_grain * 500.0 + 0.5)) / max(1.0, area.x * area.y);
+        vec2 at = floor(q);
+        if (hash12(at + frame * 7.7) < chance) col = mix(col, vec3(0.0), hash12(at.yx + frame * 3.3) * 30.0 * u_grain / 255.0);
+    }
+    fragColor = vec4(mix(orig.rgb, col, u_opacity), 1.0);
+}`;
+
+// ── Xerox / Grunge / Y2K Blue: one-pixel-at-a-time looks with fresh grain each frame (u_mode 0, 1, 2) ──
+// Same maths as hod-fx.js applyXerox / applyGrunge / applyY2KBlue; Math.random() becomes a hash of the pixel and frame.
+const FRAG_TONE = `#version 300 es
+precision highp float;
+in vec2 v_texCoord;
+uniform sampler2D u_texture;
+uniform vec2 u_resolution;
+uniform vec4 u_videoRect;
+uniform float u_mode, u_a, u_b, u_c, u_time, u_opacity;
+uniform vec3 u_tint;
+out vec4 fragColor;
+float rnd(vec2 p, float k) { vec3 p3 = fract(vec3(p.xyx + k * 17.13) * 0.1031); p3 += dot(p3, p3.yzx + 33.33); return fract((p3.x + p3.y) * p3.z); }
+void main() {
+    vec4 orig = texture(u_texture, v_texCoord);
+    vec2 rel = (v_texCoord - u_videoRect.xy) / u_videoRect.zw;
+    if (rel.x < 0.0 || rel.y < 0.0 || rel.x > 1.0 || rel.y > 1.0) { fragColor = orig; return; }
+    vec3 c = orig.rgb * 255.0;
+    vec2 p = floor(v_texCoord * u_resolution);
+    float f = floor(u_time * 60.0);
+    float lum = dot(c, vec3(0.299, 0.587, 0.114));
+    int mode = int(u_mode + 0.5);
+    vec3 col;
+    if (mode == 0) {                                   // xerox: u_a contrast, u_b noise, u_c darkness (0..1)
+        float th = 128.0 - (u_a - 0.5) * 80.0 + u_c * 40.0;
+        if (u_b > 0.0) lum += (rnd(p, f) - 0.5) * u_b * 60.0;
+        float v = lum > th ? 255.0 : 0.0;
+        if (u_b > 0.0 && v == 255.0) v -= rnd(p, f + 0.5) * u_b * 20.0;
+        col = vec3(clamp(floor(v + 0.5), 0.0, 255.0));
+    } else if (mode == 1) {                            // grunge: u_a levels, u_b grain, u_tint
+        float st = 255.0 / (u_a - 1.0);
+        lum = floor(lum / st + 0.5) * st;
+        if (u_b > 0.0) lum += (rnd(p, f) - 0.5) * u_b * 80.0;
+        col = floor(u_tint * clamp(lum, 0.0, 255.0) / 255.0 + 0.5);
+    } else {                                           // y2k blue: u_a shift, u_b glow, u_c grain
+        vec3 t = vec3(lum * (1.0 - u_a * 0.7), lum * (1.0 - u_a * 0.3), min(255.0, lum + u_a * 80.0));
+        if (u_b > 0.0 && lum > 150.0) { float gf = (lum - 150.0) / 105.0 * u_b; t += (255.0 - t) * gf * vec3(0.3, 0.5, 0.7); }
+        if (u_c > 0.0) t += (rnd(p, f) - 0.5) * u_c * 40.0;
+        col = clamp(floor(t + 0.5), 0.0, 255.0);
+    }
+    fragColor = vec4(mix(orig.rgb, col / 255.0, u_opacity), 1.0);
+}`;
+
+// ── Jitter: blocks pulled from a little way off: 'random' (new every frame), 'shake' (waving) or 'perlin' (drifting) ──
+// Same as hod-fx.js applyJitter; perlin uses a noise built like p5's (below), with the same scale and strength.
+const FRAG_JITTER = `#version 300 es
+precision highp float;
+in vec2 v_texCoord;
+uniform sampler2D u_texture;
+uniform vec2 u_resolution;
+uniform vec4 u_videoRect;
+uniform float u_off, u_block, u_mode, u_time, u_opacity;   // u_off, u_block in canvas px; u_mode 0 random, 1 shake, 2 perlin
+out vec4 fragColor;
+float rnd(vec2 p, float k) { vec3 p3 = fract(vec3(p.xyx + k * 17.13) * 0.1031); p3 += dot(p3, p3.yzx + 33.33); return fract((p3.x + p3.y) * p3.z); }
+float h3(vec3 p) { p = fract(p * 0.1031); p += dot(p, p.zyx + 31.32); return fract((p.x + p.y) * p.z); }
+// p5's noise(): value noise on a lattice, cosine-eased, 4 layers each half as strong (p5 reseeds it on every load,
+// so only its character matters, not its exact pattern)
+float vnoise(vec3 x) {
+    vec3 i = floor(x), f = 0.5 * (1.0 - cos(fract(x) * 3.14159265359));
+    return mix(mix(mix(h3(i), h3(i + vec3(1,0,0)), f.x), mix(h3(i + vec3(0,1,0)), h3(i + vec3(1,1,0)), f.x), f.y),
+               mix(mix(h3(i + vec3(0,0,1)), h3(i + vec3(1,0,1)), f.x), mix(h3(i + vec3(0,1,1)), h3(i + vec3(1,1,1)), f.x), f.y), f.z);
+}
+float pnoise(vec3 x) { float r = 0.0, a = 0.5; for (int k = 0; k < 4; k++) { r += a * vnoise(x); x *= 2.0; a *= 0.5; } return r; }
+void main() {
+    vec4 orig = texture(u_texture, v_texCoord);
+    vec2 res = u_resolution;
+    vec2 a = vec2(u_videoRect.x, 1.0 - u_videoRect.y - u_videoRect.w) * res;
+    vec2 S = floor(max(a, vec2(0.0))), E = floor(min(a + u_videoRect.zw * res, res));
+    vec2 p = vec2(floor(v_texCoord.x * res.x), floor((1.0 - v_texCoord.y) * res.y));
+    if (p.x < S.x || p.y < S.y || p.x >= E.x || p.y >= E.y) { fragColor = orig; return; }
+    vec2 b = S + floor((p - S) / u_block) * u_block;   // the block's top-left
+    vec2 o;
+    if (u_mode > 1.5) { float t = u_time * 3.0; vec2 n = b * 0.02; o = floor((vec2(pnoise(vec3(n, t)), pnoise(vec3(n + 100.0, t))) - 0.5) * u_off * 4.0 + 0.5); }
+    else if (u_mode > 0.5) { float t = u_time * 3.0; o = floor(vec2(sin(t * 7.0 + b.y * 0.01) * u_off, cos(t * 5.0 + b.x * 0.01) * u_off * 0.3) + 0.5); }
+    else { float f = floor(u_time * 60.0); o = floor((vec2(rnd(b, f), rnd(b.yx, f + 0.5)) - 0.5) * u_off * 2.0 + 0.5); }
+    vec2 q = clamp(b + o, S, E - 1.0);
+    vec3 col = texelFetch(u_texture, ivec2(q.x, res.y - 1.0 - q.y), 0).rgb;
+    fragColor = vec4(mix(orig.rgb, col, u_opacity), 1.0);
+}`;
+
 // ── GPU Pixel Sort shader ────────────────────────────────────
 const FRAG_PXSORT_GPU = `#version 300 es
 precision highp float;
@@ -2322,11 +2601,12 @@ class ShaderFXPipeline {
 
 const SHADER_CHAIN_ORDER = [
     // Color tier
-    'sepia', 'tint', 'bricon', 'exposure', 'colortemp', 'levels', 'duotone', 'threshold',
+    'sepia', 'tint', 'palette', 'bricon', 'exposure', 'colortemp', 'levels', 'duotone', 'threshold',
     'gradmap', 'thermal', 'rgbgain', 'colorbal',
     // Distortion tier
     'chroma', 'rgbshift', 'blursharp', 'emboss',
-    'wave', 'swirl', 'ripple', 'curve',
+    'jitter', 'mblur', 'wave', 'swirl', 'ripple', 'curve',
+    'reedglass', 'polar2rect', 'rect2polar', 'radblur', 'zoomblur', 'circblur', 'elgrid',
     // Pattern tier
     'bloom', 'pixel', 'dither', 'pxsortgpu',
     // Overlay tier
@@ -2336,12 +2616,14 @@ const SHADER_CHAIN_ORDER = [
     // Persistent-FBO effects (post-overlay, need history from fully-processed frame)
     'datamosh', 'feedback', 'timewarp', 'freeze',
     // Hybrid → shader
-    'halftone', 'ascii', 'dots',
+    'y2kblue', 'xerox', 'grunge',
+    'halftone', 'ascii', 'dots', 'led', 'printstamp',
     // Draw → shader
     'scanlines', 'vignette',
 ];
 
 const SHADER_EFFECT_REGISTRY = {};
+const _pd = () => (typeof pixelDensity === 'function' ? pixelDensity() : 1);
 
 function _hexToGL(hex) {
     hex = hex || '#000000';
@@ -2501,6 +2783,59 @@ function registerCoreShaderEffects() {
             shaderFX.setUniform('ascii','u_invert',asciiInvert ? 1 : 0);
             shaderFX.setUniform('ascii','u_edgeLimit',asciiEdges > 0 ? asciiEdgeLimit(asciiEdges) : 1000);
             shaderFX.setUniform('ascii','u_colorMode',{ mono:0, color:1, green:2, amber:3, cyan:4 }[asciiColorMode] ?? 0);
+        }},
+        ...[
+            ['mblur', 0, () => [mblurIntensity / 100 * 15 * _pd(), mblurAngle * Math.PI / 180, 0, 0]],
+            ['radblur', 1, () => [radblurIntensity / 100 * 20 * _pd(), 0, 0, 0]],
+            ['zoomblur', 2, () => [zoomblurIntensity / 100, 0, 0, 0]],
+            ['circblur', 3, () => [circblurIntensity / 100, 0, 0, 0]],
+            ['polar2rect', 4, () => [polar2rectRotation * Math.PI / 180, 0, 0, 0]],
+            ['rect2polar', 5, () => [rect2polarRotation * Math.PI / 180, 0, 0, 0]],
+            ['reedglass', 6, () => [Math.max(2, reedWidth) * _pd(), reedDistortion * _pd(), reedChromatic ? 1 : 0, 0]],
+            ['elgrid', 7, () => [Math.max(4, elgridSize), elgridWarp * 0.3 * _pd(), elgridSpeed, elgridAnimated ? 1 : 0]],
+        ].map(([name, mode, vals]) => ({ name, frag: FRAG_REMAP, sync: () => {
+            const [va, vb, vc, vd] = vals();
+            shaderFX.setUniform(name, 'u_mode', mode);
+            shaderFX.setUniform(name, 'u_a', va); shaderFX.setUniform(name, 'u_b', vb);
+            shaderFX.setUniform(name, 'u_c', vc); shaderFX.setUniform(name, 'u_d', vd);
+        }})),
+        ...[
+            ['xerox', 0, () => [xeroxContrast / 100, xeroxNoise / 100, xeroxDarkness / 100]],
+            ['grunge', 1, () => [Math.max(2, grungePosterize), grungeGrain / 100, 0]],
+            ['y2kblue', 2, () => [y2kBlueShift / 100, y2kGlow / 100, y2kGrain / 100]],
+        ].map(([name, mode, vals]) => ({ name, frag: FRAG_TONE, sync: () => {
+            const [va, vb, vc] = vals();
+            shaderFX.setUniform(name, 'u_mode', mode);
+            shaderFX.setUniform(name, 'u_a', va); shaderFX.setUniform(name, 'u_b', vb); shaderFX.setUniform(name, 'u_c', vc);
+            const tint = typeof hexToRGBArray === 'function' ? hexToRGBArray(grungeTint) : [204, 102, 119];
+            shaderFX.setUniform(name, 'u_tint', tint);
+        }})),
+        { name:'jitter', frag:FRAG_JITTER, sync:()=>{
+            shaderFX.setUniform('jitter','u_off',Math.round(jitterIntensity / 100 * 15) * _pd());
+            shaderFX.setUniform('jitter','u_block',Math.max(1, jitterBlockSize) * _pd());
+            shaderFX.setUniform('jitter','u_mode',jitterMode === 'perlin' ? 2 : jitterMode === 'shake' ? 1 : 0);
+        }},
+        { name:'palette', frag:FRAG_PALETTE, sync:()=>{
+            const pal = PALETTES[palettePreset] || PALETTES.noir;
+            const flat = new Float32Array(18 * 3); pal.slice(0, 18).forEach((c, i) => flat.set(c, i * 3));
+            shaderFX.setUniform('palette','u_pal[0]',flat);
+            shaderFX.setUniform('palette','u_palCount',Math.min(18, pal.length));
+            shaderFX.setUniform('palette','u_intensity',paletteIntensity / 100);
+        }},
+        { name:'led', frag:FRAG_LED, sync:()=>{
+            const cell = Math.max(3, ledCellSize);
+            shaderFX.setUniform('led','u_cell',cell);
+            shaderFX.setUniform('led','u_gap',Math.max(1, ledGap));
+            shaderFX.setUniform('led','u_blur',cell * (ledGlow / 100) * 0.5);
+            shaderFX.setUniform('led','u_bright',ledBrightness / 100);
+            shaderFX.setUniform('led','u_circle',ledShape === 'circle' ? 1 : 0);
+            shaderFX.setUniform('led','u_d',_pd());
+        }},
+        { name:'printstamp', frag:FRAG_PRINTSTAMP, sync:()=>{
+            shaderFX.setUniform('printstamp','u_size',Math.max(1, printstampDotSize));
+            shaderFX.setUniform('printstamp','u_contrast',printstampContrast / 50);
+            shaderFX.setUniform('printstamp','u_grain',printstampGrain / 100);
+            shaderFX.setUniform('printstamp','u_d',_pd());
         }},
         { name:'dots', frag:FRAG_DOTS, sync:()=>{
             const d = typeof pixelDensity === 'function' ? pixelDensity() : 1;
