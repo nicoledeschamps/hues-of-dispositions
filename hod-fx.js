@@ -280,7 +280,7 @@ function applyDithering() {
     const regionW = ex - sx, regionH = ey - sy;
     if (regionW <= 0 || regionH <= 0) return;
     const strength = ditherStrength / 100, keep = 1 - strength;
-    const px = Math.max(1, Math.round(ditherPixelation)) * d;
+    const px = Math.max(1, Math.round(ditherPixelation));   // canvas pixels, as it always was: 1 = every pixel on any screen
     const gw = Math.ceil(regionW / px), gh = Math.ceil(regionH / px), half = Math.floor(px / 2);
     const pal = ditherPaletteColors();
     const pix = pixels;   // p5's global pixels is slow to reach: read it once
@@ -688,7 +688,7 @@ function applyAtkinson() {
     let [r0, r1, r2] = _atkRows;
     r0.fill(0, 0, size); r1.fill(0, 0, size); r2.fill(0, 0, size);
     const T = thresh;
-    const px = Math.max(1, Math.round(atkinsonPixel)) * d;
+    const px = Math.max(1, Math.round(atkinsonPixel));   // in canvas pixels, like Dither's Pixelation: 1 = every pixel on any screen
     if (px > 1) { atkinsonBlocks(pix, totalW, sx, sy, W, H, px, T, div, strength, color); return; }
     for (let y = 0; y < H; y++) {
         let i = (sx + (sy + y) * totalW) * 4;

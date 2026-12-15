@@ -2544,7 +2544,7 @@ function registerCoreShaderEffects() {
             shaderFX.setUniform('dither','u_palCount',pal.length);
             shaderFX.setUniform('dither','u_matrix',ditherAlgorithm === 'bayer2' ? 2 : ditherAlgorithm === 'bayer8' ? 8 : 4);
             shaderFX.setUniform('dither','u_strength',ditherStrength/100);
-            shaderFX.setUniform('dither','u_pixelation',Math.max(1, Math.round(ditherPixelation)) * (typeof pixelDensity === 'function' ? pixelDensity() : 1));
+            shaderFX.setUniform('dither','u_pixelation',Math.max(1, Math.round(ditherPixelation)));   // canvas pixels, as the CPU version
         }},
         { name:'swirl', frag:FRAG_SWIRL, sync:()=>{
             shaderFX.setUniform('swirl','u_angle',swirlAngle*Math.PI/180);
