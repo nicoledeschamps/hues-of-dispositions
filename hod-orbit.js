@@ -115,7 +115,7 @@
   const orbitSongs = () => { try { return orbit && orbit.songClip ? orbitWin.OrbitMoods?.studioSongs?.() || [] : []; } catch (_) { return []; } };
   let songAsk = 0;
 
-  function closeSongs() { const box = $('orbit-songs'); if (box) box.hidden = true; const b = $('orbit-songs-btn'); if (b) b.setAttribute('aria-expanded', 'false'); }
+  function closeSongs() { const box = $('orbit-songs'), b = $('orbit-songs-btn'); if (!box || box.hidden) return; const inside = box.contains(document.activeElement); box.hidden = true; if (b) { b.setAttribute('aria-expanded', 'false'); if (inside) b.focus(); } }
 
   async function pickSong(song, button) {
     const ask = ++songAsk, note = $('orbit-songs-note');
@@ -149,6 +149,7 @@
       list.append(b);
     });
     box.hidden = false; $('orbit-songs-btn').setAttribute('aria-expanded', 'true');
+    $('orbit-songs-close').focus();
   }
 
   function buildSongs() {
@@ -211,7 +212,7 @@
 
   function loadPicture(src) {
     return new Promise((done, fail) => {
-      const img = new Image(); img.crossOrigin = 'anonymous'; img.decoding = 'async';
+      const img = new Image(); img.crossOrigin = 'anonymous'; img.decoding = 'async'; img.referrerPolicy = 'no-referrer';
       const timer = setTimeout(() => { img.src = ''; fail(new Error('slow')); }, 15000);
       img.onload = () => { clearTimeout(timer); done(img); };
       img.onerror = () => { clearTimeout(timer); fail(new Error('blocked')); };
@@ -233,22 +234,26 @@
     if (typeof MediaRecorder === 'undefined' || !c.captureStream) throw new Error('no recorder');
     const type = ['video/webm;codecs=vp9', 'video/webm;codecs=vp8', 'video/webm', 'video/mp4'].find((t) => MediaRecorder.isTypeSupported(t));
     if (!type) throw new Error('no recorder');
-    const stream = c.captureStream(STILL_FPS);
-    const rec = new MediaRecorder(stream, { mimeType: type, videoBitsPerSecond: 12e6 });
-    const parts = [];
-    rec.ondataavailable = (e) => { if (e.data && e.data.size) parts.push(e.data); };
-    const stopped = new Promise((ok) => { rec.onstop = ok; });
-    const tick = setInterval(paint, 1000 / STILL_FPS);   // a canvas only sends frames when it's drawn on
-    rec.start();
-    await new Promise((ok) => setTimeout(ok, STILL_SECONDS * 1000));
-    rec.stop(); await stopped; clearInterval(tick);
-    stream.getTracks().forEach((t) => t.stop());
+    const stream = c.captureStream(STILL_FPS), parts = [];
+    let tick = 0;
+    try {
+      const rec = new MediaRecorder(stream, { mimeType: type, videoBitsPerSecond: 12e6 });
+      rec.ondataavailable = (e) => { if (e.data && e.data.size) parts.push(e.data); };
+      const stopped = new Promise((ok) => { rec.onstop = ok; });
+      tick = setInterval(paint, 1000 / STILL_FPS);   // a canvas only sends frames when it's drawn on
+      rec.start();
+      await new Promise((ok) => setTimeout(ok, STILL_SECONDS * 1000));
+      rec.stop(); await stopped;
+    } finally {
+      clearInterval(tick);
+      stream.getTracks().forEach((t) => t.stop());
+    }
     if (!isCurrent()) return null;
-    const ext = type.startsWith('video/mp4') ? 'mp4' : 'webm';
-    return new Blob(parts, { type: type.split(';')[0] }).size ? { blob: new Blob(parts, { type: type.split(';')[0] }), ext } : null;
+    const blob = new Blob(parts, { type: type.split(';')[0] });
+    return blob.size ? { blob, ext: type.startsWith('video/mp4') ? 'mp4' : 'webm' } : null;
   }
 
-  function closePhotos() { const box = $('orbit-photos'); if (box) box.hidden = true; const b = $('orbit-photos-btn'); if (b) b.setAttribute('aria-expanded', 'false'); }
+  function closePhotos() { const box = $('orbit-photos'), b = $('orbit-photos-btn'); if (!box || box.hidden) return; const inside = box.contains(document.activeElement); box.hidden = true; if (b) { b.setAttribute('aria-expanded', 'false'); if (inside) b.focus(); } }
 
   async function pickPhoto(item, ringName, button) {
     const ask = ++photoAsk, note = $('orbit-photos-note');
@@ -264,7 +269,7 @@
       const name = `${ringName} photo.${clip.ext}`.replace(/[\\/:*?"<>|]/g, ' ');
       const file = new File([clip.blob], name, { type: clip.blob.type });
       if (typeof handleFile !== 'function') throw new Error('no player');
-      handleFile({ target: { files: [file] } });
+      handleFile({ target: { files: [file] } });   // (this also bumps photoAsk: nothing below may check it)
       closePhotos();
       if (window.HODExport) HODExport.say(`a still from ${ringName} · it loops like a video, so effects that move keep moving`);
     } catch (err) {
@@ -290,7 +295,7 @@
         const b = document.createElement('button'); b.type = 'button'; b.className = 'orbit-photo';
         b.setAttribute('aria-pressed', 'false'); b.setAttribute('aria-label', `a photo from ${ring.name}`);
         // loaded with the same sharing check the still needs: a photo whose site won't share it drops out here
-        const im = document.createElement('img'); im.loading = 'lazy'; im.decoding = 'async'; im.alt = ''; im.crossOrigin = 'anonymous';
+        const im = document.createElement('img'); im.loading = 'lazy'; im.decoding = 'async'; im.alt = ''; im.crossOrigin = 'anonymous'; im.referrerPolicy = 'no-referrer';
         im.src = item.small || item.src;
         im.onerror = () => {
           if (im.src !== item.src) { im.src = item.src; return; }
@@ -304,6 +309,7 @@
       list.append(head, grid);
     });
     box.hidden = false; $('orbit-photos-btn').setAttribute('aria-expanded', 'true');
+    $('orbit-photos-close').focus();
   }
 
   function buildPhotos() {
