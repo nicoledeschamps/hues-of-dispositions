@@ -157,6 +157,7 @@
         if (awaitsPlayback || isRecording || recordingPending) return;
         const poses = kind === 'hands';
         const id = ++request;
+        window.HodOrbit?.cancelPhoto?.();
         initAudioContext();
         awaitsPlayback = true;
         notice('Loading demo…');

@@ -5168,6 +5168,7 @@ function retireVideoSource() {
 
 async function startWebcam(deviceId, facingMode) {
     const requestId = ++_cameraRequestId;
+    window.HodOrbit?.cancelPhoto?.();
     ++_videoLoadGen;
     if (typeof videoAudioActive !== 'undefined' && videoAudioActive && typeof stopVideoAudio === 'function') stopVideoAudio();
     if (typeof _videoAudioSource !== 'undefined') _videoAudioSource = null;
@@ -5303,6 +5304,7 @@ function handleFile(event) {
     _dbg('handleFile fired');
     const file = event.target.files[0];
     if (!file) { _dbg('no file selected'); return; }
+    window.HodOrbit?.cancelPhoto?.();   // a still from your orbit still being made won't replace this
     _dbg('media type=' + (file.type || '(empty)'));
     // iOS Safari may report empty file.type — fall back to extension check
     const ext = file.name.split('.').pop().toLowerCase();
