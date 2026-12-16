@@ -1952,6 +1952,10 @@ function setup() {
 
     // Live projection must keep rendering when another app covers Chrome.
     document.addEventListener('visibilitychange', _syncProjectionRenderMode);
+    // Any mouse, touch, key or wheel wakes the studio from rest (see _updateStudioRest).
+    for (const type of ['pointermove', 'pointerdown', 'keydown', 'wheel', 'input']) {
+        window.addEventListener(type, _noteStudioInput, { capture: true, passive: true });
+    }
 
     background(0);
     textFont('Helvetica Neue');
@@ -2075,6 +2079,7 @@ function updateZoomUI() {
 }
 
 function draw() {
+    _updateStudioRest();
     background(0);
     _vizRecordQueue.length = 0;
     paramOwner.fill(PARAM_SRC_USER);
@@ -2913,6 +2918,28 @@ function isFaceTrackMode(mode) {
     return mode >= 15 && mode <= 17;
 }
 
+// Face and mask models stay loaded while their mode is in use. MODEL_IDLE_MS after leaving
+// the mode they are released (memory and a graphics context each); choosing it again reloads them.
+// A mode still used by a timeline segment counts as in use.
+const MODEL_IDLE_MS = 30000;
+let _modelReleaseTimer = null;
+function _modeInUse(test) {
+    if (test(_userMode)) return true;
+    const segs = typeof timelineSegments !== 'undefined' ? timelineSegments : [];
+    return segs.some(s => s && s.modeValue !== undefined && test(s.modeValue));
+}
+function _scheduleModelRelease() {
+    clearTimeout(_modelReleaseTimer);
+    const isMask = (m) => m === 14;
+    const faceIdle = window.mpFaceLandmarker && !_modeInUse(isFaceTrackMode);
+    const maskIdle = window.mpSegmenter && !_modeInUse(isMask);
+    if (!faceIdle && !maskIdle) return;
+    _modelReleaseTimer = setTimeout(() => {
+        if (!_modeInUse(isFaceTrackMode)) window.disposeFaceLandmarker?.();
+        if (!_modeInUse(isMask)) window.disposeSegmenter?.();
+    }, MODEL_IDLE_MS);
+}
+
 function setTrackingMode(newMode, opts = {}) {
     if (isNaN(newMode)) return;
     trackingBypassed = newMode === 0;
@@ -2940,6 +2967,7 @@ function setTrackingMode(newMode, opts = {}) {
     if (isFaceTrackMode(currentMode) && window.initFaceLandmarkerLazy) {
         window.initFaceLandmarkerLazy();
     }
+    _scheduleModelRelease();
     const tt = document.getElementById('tracking-toggle');
     if (tt && currentMode > 0 && !tt.checked) tt.checked = true;
     const bgCtrl = document.getElementById('bg-sub-controls');
@@ -4828,7 +4856,8 @@ function updateTopBar() {
             if (fps !== _tbPrev.fps) {
                 _tbPrev.fps = fps;
                 el.fps.textContent = fps + ' FPS' + (_adaptiveQuality > 0 ? ' ⚡' : '');
-                el.fps.className = 'tb-status tb-fps ' + (fps >= 30 ? 'good' : fps >= 15 ? 'warn' : 'bad');
+                // Resting on purpose is not a slow computer: keep the badge green.
+                el.fps.className = 'tb-status tb-fps ' + (_studioResting || fps >= 30 ? 'good' : fps >= 15 ? 'warn' : 'bad');
             }
             // Adaptive quality: auto-reduce when sustained low FPS
             if (videoPlaying) {
@@ -5092,6 +5121,37 @@ function syncUI() {
 
 let _windowResizeTimer = null;
 let _isMobileDevice = /iPhone|iPad|iPod|Android/.test(navigator.userAgent);
+// Rest: on a computer the studio drops to REST_FPS while nothing moves (no video, camera, sound,
+// recording or projection playing, and no mouse or keys for REST_AFTER_MS). Any of those brings
+// back the full frame rate on the next frame. Phones keep their own pause rule in togglePlay().
+const REST_FPS = 20, LIVE_FPS = 60, REST_AFTER_MS = 2000;
+let _studioResting = false;
+let _lastInputAt = 0;
+let _mediaCheckAt = 0, _mediaPlaying = false;
+function _noteStudioInput() {
+    _lastInputAt = performance.now();
+    if (_studioResting) { _studioResting = false; frameRate(LIVE_FPS); }
+}
+function _anyMediaPlaying(now) {
+    if (now - _mediaCheckAt < 500) return _mediaPlaying;
+    _mediaCheckAt = now;
+    _mediaPlaying = false;
+    for (const m of document.querySelectorAll('video, audio')) {
+        if (!m.paused && !m.ended && m.readyState > 2) { _mediaPlaying = true; break; }
+    }
+    return _mediaPlaying;
+}
+function _updateStudioRest() {
+    if (_isMobileDevice) return;
+    const now = performance.now();
+    const live = videoPlaying || usingWebcam || audioPlaying || isRecording || _projActive
+        || (typeof micActive !== 'undefined' && micActive)
+        || now - _lastInputAt < REST_AFTER_MS || _anyMediaPlaying(now);
+    if (live === !_studioResting) return;
+    _studioResting = !live;
+    frameRate(live ? LIVE_FPS : REST_FPS);
+}
+
 let _adaptiveQuality = 0;       // 0=full, 1=reduced CPU effects, 2=reduced resolution
 let _lowFpsCount = 0;           // consecutive low-FPS frames
 const _LOW_FPS_THRESHOLD = 25;  // below this = "low"

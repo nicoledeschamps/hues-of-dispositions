@@ -11,6 +11,7 @@ let _trackingSeek = 0;
 function noteTrackingSeek() { _trackingSeek++; }
 let _seenSeek = 0;
 const FACE_MIN_DETECT_MS = 90; // MediaPipe cost is separate from the marker draw rate.
+const FACE_DETECT_MAX_SIDE = 640; // longest side of the face detection copy; the face model shrinks its input far below this
 let _faceLastDetectMs = -Infinity;
 
 // Pause freeze: while the video is paused, blobs stay exactly as last derived —
@@ -987,11 +988,13 @@ function _derivePoints() {
         if (!vid || vid.readyState < 2 || vid.videoWidth === 0) return;
         if (!window._mpFaceCanvas) window._mpFaceCanvas = document.createElement('canvas');
         const fc = window._mpFaceCanvas;
-        if (fc.width !== vid.videoWidth || fc.height !== vid.videoHeight) {
-            fc.width = vid.videoWidth; fc.height = vid.videoHeight;
-        }
+        // The face model works on a small picture anyway, so detect on a copy no wider than
+        // FACE_DETECT_MAX_SIDE; colours are looked up in it with faceAt() below.
+        const faceScale = Math.min(1, FACE_DETECT_MAX_SIDE / Math.max(vid.videoWidth, vid.videoHeight));
+        const fcW = Math.max(1, Math.round(vid.videoWidth * faceScale)), fcH = Math.max(1, Math.round(vid.videoHeight * faceScale));
+        if (fc.width !== fcW || fc.height !== fcH) { fc.width = fcW; fc.height = fcH; }
         if (!window._mpFaceCtx) window._mpFaceCtx = fc.getContext('2d', { willReadFrequently: true });
-        window._mpFaceCtx.drawImage(vid, 0, 0);
+        window._mpFaceCtx.drawImage(vid, 0, 0, fcW, fcH);
 
         if (!window.mpFaceLandmarkerReady || !window.mpFaceLandmarker) {
             if (!window._faceWarnThrottle || Date.now() - window._faceWarnThrottle > 3000) {
@@ -1006,6 +1009,8 @@ function _derivePoints() {
         }
 
         const w = videoEl.width, h = videoEl.height;
+        // Index into the small face canvas for a point (x, y) in video pixels.
+        const faceAt = (x, y) => (Math.min(fcH - 1, Math.floor(y * fcH / h)) * fcW + Math.min(fcW - 1, Math.floor(x * fcW / w))) * 4;
 
         // This runs once per tracking tick (~12×/s by default), not once per frame, so
         // counting calls (every 4th) meant only ~3 face updates a second. Throttle by
@@ -1084,12 +1089,12 @@ function _derivePoints() {
         // not between a pair of randomly selected face vertices.
         if (globalThis.HODPoints && !HODPoints.classic) {
             const mode = currentMode === 15 ? 'eyes' : currentMode === 16 ? 'lips' : 'face';
-            const pixels = window._mpFaceCtx.getImageData(0, 0, w, h).data;
+            const pixels = window._mpFaceCtx.getImageData(0, 0, fcW, fcH).data;
             const candidates = [];
             for (const p of HODPointPlayer.landmarks(mode, faceLandmarkCache)) {
                 const x = Math.min(w - 1, Math.floor(p.x * w)), y = Math.min(h - 1, Math.floor(p.y * h));
                 if (_roiEnabled && _roiRect && (x < _roiRect.x1 || x > _roiRect.x2 || y < _roiRect.y1 || y > _roiRect.y2)) continue;
-                const j = (x + y * w) * 4;
+                const j = faceAt(x, y);
                 const c = new CandidatePoint(x, y, color(pixels[j], pixels[j + 1], pixels[j + 2]));
                 c.feature = p.key;
                 candidates.push(c);
@@ -1100,7 +1105,7 @@ function _derivePoints() {
         }
 
         // Get pixel data from offscreen canvas for color sampling (avoids p5 loadPixels)
-        const _facePixelData = window._mpFaceCtx.getImageData(0, 0, w, h).data;
+        const _facePixelData = window._mpFaceCtx.getImageData(0, 0, fcW, fcH).data;
 
         let candidates = [];
         for (let faceIdx = 0; faceIdx < faceLandmarkCache.length; faceIdx++) {
@@ -1121,7 +1126,7 @@ function _derivePoints() {
                 vy = Math.max(0, Math.min(h - 1, vy));
 
                 // Sample pixel color from offscreen canvas
-                let idx = (vx + vy * w) * 4;
+                let idx = faceAt(vx, vy);
                 let r = _facePixelData[idx], g = _facePixelData[idx + 1], b = _facePixelData[idx + 2];
                 candidates.push(new CandidatePoint(vx, vy, color(r, g, b)));
             }
@@ -1141,7 +1146,7 @@ function _derivePoints() {
                 let my = Math.floor(a.y + (b_pt.y - a.y) * t);
                 mx = Math.max(0, Math.min(w - 1, mx));
                 my = Math.max(0, Math.min(h - 1, my));
-                let idx = (mx + my * w) * 4;
+                let idx = faceAt(mx, my);
                 let r = _facePixelData[idx], g = _facePixelData[idx + 1], b_v = _facePixelData[idx + 2];
                 extras.push(new CandidatePoint(mx, my, color(r, g, b_v)));
             }
