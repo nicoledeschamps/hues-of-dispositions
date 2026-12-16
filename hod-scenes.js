@@ -17,7 +17,7 @@
         finder: 'Frame each target. The number is its ID. The percentage shows its share of the frame.'
     };
     const defaults = {
-        look: 'echo', mode: 'light', color: '#ed389a', input: 'kick', palette: 'bloom',
+        looks: [], mode: 'light', color: '#ed389a', input: 'kick', palette: 'bloom',
         amount: 78, response: 115, sensitivity: 85, limit: 8, min: 7, bridge: false
     };
     let config = { ...defaults };
@@ -39,15 +39,47 @@
         return (sector * 60 + 360) % 360;
     }
 
+    // On their own the looks need at least one layer. Over Wire, Windows or
+    // Fragments they are optional extras drawn on the same boxes.
+    function active() {
+        if (points.selected) return config.looks;
+        return config.looks.length ? config.looks : ['echo'];
+    }
+    function layered() { return points.selected && enabled && config.looks.length > 0; }
+    function lookNames(list) {
+        return HODRenderer.order.filter(n => list.includes(n))
+            .map(n => by('[data-look="' + n + '"]')[0].textContent.trim()).join(' + ');
+    }
+    // The editor's boxes in the same box-relative form the contour tracker gives.
+    function boxTargets(box) {
+        const out = [];
+        for (const p of trackedPoints) {
+            if (p.state === 'lost' || !p.posicao) continue;
+            const x = p.posicao.x - box.x, y = p.posicao.y - box.y;
+            const left = x - p.width / 2, top = y - p.height / 2;
+            const path = new Path2D();
+            path.rect(left, top, p.width, p.height);
+            const v = p.velocity;
+            out.push({ id: p.id ?? out.length + 1, x, y, left, top, width: p.width, height: p.height,
+                area: p.width * p.height / (box.w * box.h),
+                speed: v ? Math.min(1, Math.hypot(v.x / box.w, v.y / box.h) * 60) : 0, path });
+        }
+        return out;
+    }
+
     function settings() {
-        return { ...config, hue: hue(config.color), amount: config.amount / 100,
+        return { ...config, looks: active(), hue: hue(config.color), amount: config.amount / 100,
             response: config.response / 100, minArea: config.min / 10000 };
     }
 
     function recall() {
         try {
             const saved = JSON.parse(localStorage.getItem(key));
-            if (!saved || typeof saved.bridge !== 'boolean' || !Object.hasOwn(looks, saved.look) || !Object.hasOwn(palettes, saved.palette)) return null;
+            if (!saved || typeof saved.bridge !== 'boolean' || !Object.hasOwn(palettes, saved.palette)) return null;
+            // Saves from before layering hold a single look.
+            const list = Array.isArray(saved.looks) ? saved.looks : [saved.look];
+            if (!list.length || !list.every(n => Object.hasOwn(looks, n))) return null;
+            saved.looks = [...new Set(list)];
             if (![...follows.options].some(o => o.value === saved.mode) ||
                 ![...input.options].some(o => o.value === saved.input) || !/^#[a-f0-9]{6}$/i.test(saved.color)) return null;
             for (const k of ranges) {
@@ -106,11 +138,19 @@
     }
 
     function sync() {
-        for (const btn of by('[data-look]')) pressed(btn, !points.selected && btn.dataset.look === config.look);
-        word($('bt-look-name'), points.selected ? '' : by('[data-look]').find(b => b.dataset.look === config.look).textContent.trim());
+        const on = enabled ? active() : [];
+        for (const btn of by('[data-look]')) pressed(btn, on.includes(btn.dataset.look));
+        // The summary has one short line. The description names every layer.
+        word($('bt-look-name'), (layered() ? '+ ' : '') + (on.length > 1 ? on.length + ' looks' : lookNames(on)));
+        const legacy = $('pt-legacy');
+        legacy.classList.toggle('bt-layered', layered());
+        if (points.selected) legacy.hidden = !layered();
+        for (const o of input.querySelectorAll('option[value="pinch"], option[value="span"]')) o.disabled = layered();
         _updateTrackingStatusRow();
         for (const btn of by('[data-ink]')) pressed(btn, btn.dataset.ink === config.palette);
-        word($('scene-description'), looks[config.look]);
+        word($('scene-description'), layered() ?
+            lookNames(on) + ' on top of the boxes. These controls shape the added looks. Tap a look again to remove it.' :
+            on.length > 1 ? lookNames(on) + ', layered. Tap a look again to remove it.' : looks[on[0]] || '');
         $('scene-bridge').checked = config.bridge;
         follows.value = config.mode;
         input.value = config.input;
@@ -225,11 +265,21 @@
         const energy = live ? getEnergyForBand(config.input) : 0;
         if (audioLoaded && smoothOverall > .012) lastSound = performance.now();
         try {
-            if (points.selected) {
+            if (points.selected && !layered()) {
                 signal = points.signal;
                 return;
             }
             const opts = settings();
+            if (points.selected) {
+                if (!blobsVisible || blobsOpacity <= 0) return;
+                context.save();
+                try {
+                    context.globalAlpha *= blobsOpacity;
+                    player.render(context, source, box, opts, now, { energy, targets: boxTargets(box) });
+                } finally { context.restore(); }
+                signal = points.signal;
+                return;
+            }
             if (config.mode === 'hue' && opts.hue == null) { player.reset(); signal = 0; return; }
             if (!blobsVisible || blobsOpacity <= 0) { signal = 0; return; }
             context.save();
@@ -446,12 +496,27 @@
         sync();
     }
 
-    for (const b of by('[data-look]')) b.addEventListener('click', () => {
-        config.look = b.dataset.look;
+    // Looks stack. Over the boxes any of them can be removed. On their own the
+    // last one stays, so tracking keeps something to show.
+    function toggleLook(name) {
+        const current = enabled ? active() : [];
+        const has = current.includes(name);
+        if (has && !points.selected && current.length === 1) return;
+        config.looks = has ? current.filter(n => n !== name) : [...current, name];
         player.reset();
         inspect(false);
-        setCompare(false); setEnabled(true); sync();
-    });
+        setCompare(false);
+        if (!enabled) setEnabled(true);
+        sync();
+    }
+    for (const b of by('[data-look]')) b.addEventListener('click', () => toggleLook(b.dataset.look));
+    // Deselecting Wire, Windows or Fragments leaves the added looks on their own.
+    function soloLayers() {
+        if (!layered()) return false;
+        setTrackingMode(23);
+        return true;
+    }
+    function clearLayers() { config.looks = []; player.reset(); sync(); }
     for (const b of by('[data-ink]')) {
         const ink = palettes[b.dataset.ink];
         b.style.setProperty('--ink1', ink[0]); b.style.setProperty('--ink2', ink[1]);
@@ -539,7 +604,8 @@
         });
     }
     window.HODScenes = { open, close, demo, loaded, failed, usesHands, render, preview,
-        endInspect, trackChanged, report: notice,
-        get lookName() { return $('bt-look-name').textContent; },
+        endInspect, trackChanged, report: notice, soloLayers, clearLayers,
+        get layered() { return layered(); },
+        get lookName() { return lookNames(active()); },
         togglePicker() { setPicking(!picking); } };
 })();

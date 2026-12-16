@@ -2529,7 +2529,7 @@ function draw() {
         }
         } // end blobsVisible
 
-        // Contour looks are an alternative to point marking, never a second set of boxes.
+        // Contour looks replace the boxes, or layer on top of the same boxes when added to a box look.
         window.HODScenes?.render(drawingContext, videoEl.elt, videoX, videoY, videoW, videoH);
         // Resolve the pose before drawing so a hand frame follows this measurement.
         if (typeof processHandFrame === 'function') processHandFrame();

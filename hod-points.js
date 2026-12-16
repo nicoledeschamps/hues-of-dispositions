@@ -381,7 +381,8 @@
     function sync() {
         const inside = videoFill(), zoom = cfg.source === 'zoom' || cfg.source === 'ascii';
         $('pt-panel').hidden = !selected;
-        $('pt-legacy').hidden = selected;
+        // Added looks share the contour controls, so those stay visible over the boxes.
+        $('pt-legacy').hidden = selected && !window.HODScenes?.layered;
         $('pt-inset').hidden = cfg.source !== 'second';
         $('pt-fit-row').hidden = $('pt-grade').hidden = $('pt-isolate').hidden = !inside;
         $('pt-mag-row').hidden = !inside || cfg.fit === 'repeat';
@@ -450,7 +451,11 @@
             sync();
         });
     }
-    for (const b of all('[data-point]')) b.onclick = () => changeLook(b.dataset.point);
+    for (const b of all('[data-point]')) b.onclick = () => {
+        // Tapping the current boxes again keeps only the looks layered on them.
+        if (native() && cfg.look === b.dataset.point && window.HODScenes?.soloLayers()) return;
+        changeLook(b.dataset.point);
+    };
     $('pt-save').onclick = () => {
         try {
             localStorage.setItem(storeKey, JSON.stringify(snapshot()));
@@ -460,6 +465,7 @@
     };
     $('pt-reset').onclick = () => {
         cfg = { ...defaults };
+        window.HODScenes?.clearLayers();
         parameter(1, 30); parameter(5, 8); parameter(6, 40);
         changeLook('classic');
         put($('pt-saved'), 'Original restored. Your saved look is unchanged.');

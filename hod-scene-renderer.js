@@ -336,68 +336,79 @@
         }
         reset() {
             this.tracker.clear();
-            this.history = [];
+            this.histories = { echo: [], strings: [] };
             this.signature = '';
             this.source = null;
             this.last = this.sample = -Infinity;
             this.energy = 0;
             this.targets = [];
         }
+        // cfg.looks lists every layered look. inputs.targets, when given, are the
+        // editor's own boxes: the looks draw on them and the contour tracker rests.
         render(ctx, source, box, cfg, ms, inputs) {
             const { x, y, w, h } = box;
-            const signature = [cfg.look, cfg.mode, cfg.hue, cfg.sensitivity, cfg.minArea, cfg.limit, cfg.bridge,
-                Math.round(w), Math.round(h), box.mirror].join('|');
+            const looks = LAYER_ORDER.filter(name => cfg.looks.includes(name));
+            const external = inputs.targets;
+            const signature = [looks.join('+'), external ? 'boxes' : cfg.mode, cfg.hue, cfg.sensitivity,
+                cfg.minArea, cfg.limit, cfg.bridge, Math.round(w), Math.round(h), box.mirror].join('|');
             if (source !== this.source || signature !== this.signature || ms < this.last || ms - this.last > 500) {
                 this.reset();
                 this.signature = signature;
                 this.source = source;
             }
-            const hands = cfg.mode === 'hands';
             const isNew = ms - this.sample >= 32;
-            if (hands) this.targets = handTargets(inputs.hands || [], box);
+            if (external) this.targets = external;
+            else if (cfg.mode === 'hands') this.targets = handTargets(inputs.hands || [], box);
             else if (isNew) {
-                const opts = { ...cfg, outlines: cfg.look === 'echo' };
+                const opts = { ...cfg, outlines: looks.includes('echo') };
                 this.targets = targetsFor(this.tracker.video(source, opts, ms), this.tracker, box);
             }
             const targets = this.targets;
             if (isNew) this.sample = ms;
-            if (cfg.look === 'echo' || cfg.look === 'strings') {
-                const gap = cfg.look === 'echo' ? 53 : 32;
-                if (ms - (this.history.at(-1)?.ms ?? -Infinity) >= gap) this.history.push({ ms, targets });
-                while (this.history.length && ms - this.history[0].ms > (cfg.look === 'echo' ? 860 : 560)) this.history.shift();
+            for (const [name, gap, keep] of HISTORY) {
+                const list = this.histories[name];
+                if (!looks.includes(name)) { list.length = 0; continue; }
+                if (ms - (list.at(-1)?.ms ?? -Infinity) >= gap) list.push({ ms, targets });
+                while (list.length && ms - list[0].ms > keep) list.shift();
             }
             this.last = ms;
             const raw = signal(targets, cfg.input, inputs.energy);
             this.energy = clamp(raw * cfg.response);
             const amount = clamp(cfg.amount);
-            if (amount && (targets.length || this.history.length)) {
-                if (cfg.look === 'glass') {
-                    if (!this.buffer) this.buffer = document.createElement('canvas');
-                    const bw = Math.min(Math.round(w), 1920), bh = Math.min(Math.round(h), 1920);
-                    if (this.buffer.width !== bw || this.buffer.height !== bh) {
-                        this.buffer.width = bw; this.buffer.height = bh;
-                    }
-                    const copy = this.buffer.getContext('2d');
-                    copy.clearRect(0, 0, bw, bh);
-                    copy.drawImage(ctx.canvas, x, y, w, h, 0, 0, bw, bh);
+            const trail = this.histories.echo.length || this.histories.strings.length;
+            if (!amount || !looks.length || !(targets.length || trail)) return { targets, energy: this.energy };
+            if (looks.includes('glass')) {
+                if (!this.buffer) this.buffer = document.createElement('canvas');
+                const bw = Math.min(Math.round(w), 1920), bh = Math.min(Math.round(h), 1920);
+                if (this.buffer.width !== bw || this.buffer.height !== bh) {
+                    this.buffer.width = bw; this.buffer.height = bh;
                 }
-                ctx.save();
-                try {
-                    ctx.translate(x, y);
-                    ctx.beginPath(); ctx.rect(0, 0, w, h); ctx.clip();
-                    ctx.globalCompositeOperation = 'source-over';
-                    ctx.setLineDash([]);
-                    const frame = { w, h, unit: Math.min(w, h) / 720, amount, targets,
-                        energy: this.energy, time: ms, history: this.history,
-                        palette: palettes[cfg.palette], buffer: this.buffer };
-                    if (cfg.look === 'echo') afterimage(ctx, frame);
-                    if (cfg.look === 'glass') glass(ctx, frame);
-                    if (cfg.look === 'finder') finder(ctx, frame);
-                    if (cfg.look === 'strings') strings(ctx, frame);
-                } finally { ctx.restore(); }
+                const copy = this.buffer.getContext('2d');
+                copy.clearRect(0, 0, bw, bh);
+                copy.drawImage(ctx.canvas, x, y, w, h, 0, 0, bw, bh);
             }
+            ctx.save();
+            try {
+                ctx.translate(x, y);
+                ctx.beginPath(); ctx.rect(0, 0, w, h); ctx.clip();
+                const frame = { w, h, unit: Math.min(w, h) / 720, amount, targets,
+                    energy: this.energy, time: ms, palette: palettes[cfg.palette], buffer: this.buffer };
+                // Each layer starts from the same state. Strings leaves 'screen' blending on.
+                for (const name of looks) {
+                    ctx.save();
+                    try {
+                        ctx.globalCompositeOperation = 'source-over';
+                        ctx.setLineDash([]);
+                        DRAW[name](ctx, { ...frame, history: this.histories[name] || [] });
+                    } finally { ctx.restore(); }
+                }
+            } finally { ctx.restore(); }
             return { targets, energy: this.energy };
         }
     }
-    root.HODRenderer = { Player, palettes, signal };
+    // Bottom to top. Cut glass refracts the frame, so it goes under the line work.
+    const LAYER_ORDER = ['glass', 'echo', 'strings', 'finder'];
+    const DRAW = { glass, echo: afterimage, strings, finder };
+    const HISTORY = [['echo', 53, 860], ['strings', 32, 560]];
+    root.HODRenderer = { Player, palettes, signal, order: LAYER_ORDER };
 })(globalThis);

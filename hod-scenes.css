@@ -278,3 +278,9 @@ body.shape-active :is(#group-4, #group-6) { display: none !important; }
     .sc-transport { gap: 8px; }
     #hod-scenes :is(#scene-targets, #scene-compare) { padding-inline: 8px; font-size: 11px; }
 }
+
+/* Looks added over Wire, Windows or Fragments use the boxes already tracked,
+   so only the controls that shape the added looks stay. */
+#pt-legacy.bt-layered { border-block: 1px solid rgba(255, 255, 255, .1); margin: 18px 0 14px; padding: 4px 0 16px; }
+#pt-legacy.bt-layered :is(label[for="scene-follow"], #scene-follow, #scene-color-row,
+    .sc-shapes, #scene-hint, .sc-keep, #scene-saved) { display: none; }

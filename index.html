@@ -5190,7 +5190,7 @@
     </style>
     <link rel="stylesheet" href="hod-menu.css?v=20261214-studio">
     <link rel="stylesheet" href="hod-studio.css?v=20261214-studio">
-    <link rel="stylesheet" href="hod-scenes.css?v=20261214-studio">
+    <link rel="stylesheet" href="hod-scenes.css?v=20261216-layers">
     <link rel="stylesheet" href="hod-points.css?v=20261214-studio">
     <link rel="stylesheet" href="hod-workspace.css?v=20261214-studio">
     <!-- Mobile debug console (eruda) — triple-tap Saturn icon to toggle -->
@@ -5549,6 +5549,55 @@
                     <svg viewBox="0 0 84 39" aria-hidden="true"><path d="M29 4H14V15M14 24V35H29M56 4H71V15M71 24V35H56M31 20H53M42 10V30"/><circle cx="42" cy="20" r="6"/></svg>Viewfinder</button>
             </div>
         </details>
+        <div id="pt-legacy" hidden>
+            <p id="scene-description">Trace a moving outline. Sound pushes the echoes apart.</p>
+            <div class="sc-rows">
+                <label for="scene-follow">Follow</label>
+                <select id="scene-follow">
+                    <option value="light">Bright shapes</option><option value="vivid">Vivid colors</option>
+                    <option value="hue">Picked color</option><option value="motion">Motion</option>
+                    <option value="contrast">Local highlights</option><option value="edges">Edges</option>
+                    <option value="dark">Dark shapes</option><option value="warm">Warm colors</option>
+                    <option value="cool">Cool colors</option><option value="hands">Hands</option>
+                </select>
+                <div id="scene-color-row" hidden><input type="color" id="scene-color" value="#ed389a" aria-label="Target color"><button id="scene-pick" aria-pressed="false">Pick from video</button></div>
+                <label for="scene-input">React to</label>
+                <select id="scene-input">
+                    <optgroup label="Sound"><option value="bass">Bass</option><option value="kick">Kick</option>
+                    <option value="vocal">Midrange</option><option value="hats">Treble</option><option value="full">Full mix</option></optgroup>
+                    <optgroup label="Tracking"><option value="movement">Movement</option><option value="area">Size</option>
+                    <option value="pinch">Pinch</option><option value="span">Hand distance</option></optgroup>
+                </select>
+            </div>
+            <div class="sc-slider"><label for="scene-amount">Effect amount</label><output for="scene-amount"></output>
+                <input type="range" id="scene-amount" min="0" max="100" value="78"></div>
+            <div class="sc-slider"><label for="scene-response">Response</label><output for="scene-response"></output>
+                <input type="range" id="scene-response" min="0" max="200" value="115"></div>
+            <div class="sc-slider sc-shapes"><label for="scene-sensitivity">Detection sensitivity</label><output for="scene-sensitivity"></output>
+                <input type="range" id="scene-sensitivity" min="0" max="100" value="66"></div>
+            <div class="sc-palette">
+                <span>Ink</span>
+                <button data-ink="bloom" aria-label="Rose and peach" aria-pressed="true"></button>
+                <button data-ink="tide" aria-label="Mint and blue" aria-pressed="false"></button>
+                <button data-ink="iris" aria-label="Violet and pink" aria-pressed="false"></button>
+                <button data-ink="pearl" aria-label="Pearl and silver" aria-pressed="false"></button>
+            </div>
+            <details class="sc-shapes">
+                <summary>Fine-tune tracking</summary>
+                <label class="sc-bridge"><input id="scene-bridge" type="checkbox">Join small gaps in shapes</label>
+                <div class="sc-slider"><label for="scene-limit">Maximum shapes</label><output for="scene-limit"></output>
+                    <input type="range" id="scene-limit" min="1" max="32" value="8"></div>
+                <div class="sc-slider"><label for="scene-min">Minimum area</label><output for="scene-min"></output>
+                    <input type="range" id="scene-min" min="1" max="300" value="7"></div>
+            </details>
+            <p class="sc-notice" id="scene-hint" role="status"></p>
+            <div class="sc-keep">
+                <button id="scene-store" title="Save one look in this browser, without media">Save look</button>
+                <button id="scene-recall" disabled>Recall</button>
+                <button id="scene-reset">Reset</button>
+            </div>
+            <p class="sc-caption" id="scene-saved" role="status">Your look stays on when you switch to Effects.</p>
+        </div>
         <div id="pt-panel">
             <p class="pt-note" id="pt-explain"></p>
             <div class="sc-rows pt-rows">
@@ -5980,55 +6029,6 @@
                 <button id="pt-save">Save look</button><button id="pt-recall">Recall</button>
             </div>
             <p id="pt-saved" class="pt-note" role="status">Only settings are saved. Both videos stay on this device.</p>
-        </div>
-        <div id="pt-legacy" hidden>
-            <p id="scene-description">Trace a moving outline. Sound pushes the echoes apart.</p>
-            <div class="sc-rows">
-                <label for="scene-follow">Follow</label>
-                <select id="scene-follow">
-                    <option value="light">Bright shapes</option><option value="vivid">Vivid colors</option>
-                    <option value="hue">Picked color</option><option value="motion">Motion</option>
-                    <option value="contrast">Local highlights</option><option value="edges">Edges</option>
-                    <option value="dark">Dark shapes</option><option value="warm">Warm colors</option>
-                    <option value="cool">Cool colors</option><option value="hands">Hands</option>
-                </select>
-                <div id="scene-color-row" hidden><input type="color" id="scene-color" value="#ed389a" aria-label="Target color"><button id="scene-pick" aria-pressed="false">Pick from video</button></div>
-                <label for="scene-input">React to</label>
-                <select id="scene-input">
-                    <optgroup label="Sound"><option value="bass">Bass</option><option value="kick">Kick</option>
-                    <option value="vocal">Midrange</option><option value="hats">Treble</option><option value="full">Full mix</option></optgroup>
-                    <optgroup label="Tracking"><option value="movement">Movement</option><option value="area">Size</option>
-                    <option value="pinch">Pinch</option><option value="span">Hand distance</option></optgroup>
-                </select>
-            </div>
-            <div class="sc-slider"><label for="scene-amount">Effect amount</label><output for="scene-amount"></output>
-                <input type="range" id="scene-amount" min="0" max="100" value="78"></div>
-            <div class="sc-slider"><label for="scene-response">Response</label><output for="scene-response"></output>
-                <input type="range" id="scene-response" min="0" max="200" value="115"></div>
-            <div class="sc-slider sc-shapes"><label for="scene-sensitivity">Detection sensitivity</label><output for="scene-sensitivity"></output>
-                <input type="range" id="scene-sensitivity" min="0" max="100" value="66"></div>
-            <div class="sc-palette">
-                <span>Ink</span>
-                <button data-ink="bloom" aria-label="Rose and peach" aria-pressed="true"></button>
-                <button data-ink="tide" aria-label="Mint and blue" aria-pressed="false"></button>
-                <button data-ink="iris" aria-label="Violet and pink" aria-pressed="false"></button>
-                <button data-ink="pearl" aria-label="Pearl and silver" aria-pressed="false"></button>
-            </div>
-            <details class="sc-shapes">
-                <summary>Fine-tune tracking</summary>
-                <label class="sc-bridge"><input id="scene-bridge" type="checkbox">Join small gaps in shapes</label>
-                <div class="sc-slider"><label for="scene-limit">Maximum shapes</label><output for="scene-limit"></output>
-                    <input type="range" id="scene-limit" min="1" max="32" value="8"></div>
-                <div class="sc-slider"><label for="scene-min">Minimum area</label><output for="scene-min"></output>
-                    <input type="range" id="scene-min" min="1" max="300" value="7"></div>
-            </details>
-            <p class="sc-notice" id="scene-hint" role="status"></p>
-            <div class="sc-keep">
-                <button id="scene-store" title="Save one look in this browser, without media">Save look</button>
-                <button id="scene-recall" disabled>Recall</button>
-                <button id="scene-reset">Reset</button>
-            </div>
-            <p class="sc-caption" id="scene-saved" role="status">Your look stays on when you switch to Effects.</p>
         </div>
     </aside>
     <aside id="studio-create" class="sc-rail studio-tool" role="tabpanel" aria-labelledby="create-tab">
@@ -7296,7 +7296,7 @@
 
 <!-- App modules (order matters: core → fx → audio → timeline → mask → tracking) -->
 <script src="hod-flash-safe.js?v=20261214-studio"></script>
-<script src="hod-core.js?v=20261216-rest"></script>
+<script src="hod-core.js?v=20261216-layers"></script>
 <script src="hod-fx.js?v=20261214-studio"></script>
 <script src="hod-shader-fx.js?v=20261214-studio"></script>
 <script src="hod-overlay.js?v=20261214-studio"></script>
@@ -7306,7 +7306,7 @@
 <script src="hod-email-blobs.js?v=20261214-studio"></script>
 <script src="delaunator-5.1.0.min.js?v=20261214-studio"></script>
 <script src="hod-shapes.js?v=20261214-studio"></script>
-<script src="hod-scene-renderer.js?v=20261214-studio"></script>
+<script src="hod-scene-renderer.js?v=20261216-layers"></script>
 <script src="hod-tracking.js?v=20261216-rest"></script>
 <script src="hod-hand-worker.js?v=20261214-studio"></script>
 <script src="hod-hands.js?v=20261214-studio"></script>
@@ -7324,8 +7324,8 @@
 <script src="hod-patch-layout.js?v=20261214-studio"></script>
 <script src="hod-patch-preview.js?v=20261214-studio"></script>
 <script src="hod-point-player.js?v=20261214-studio"></script>
-<script src="hod-points.js?v=20261214-studio"></script>
-<script src="hod-scenes.js?v=20261214-studio"></script>
+<script src="hod-points.js?v=20261216-layers"></script>
+<script src="hod-scenes.js?v=20261216-layers"></script>
 <script src="hod-looks.js?v=20261214-studio"></script>
 <script src="hod-frame.js?v=20261214-studio"></script>
 <script src="hod-strip.js?v=20261214-studio"></script>
