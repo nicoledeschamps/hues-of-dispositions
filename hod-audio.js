@@ -120,7 +120,7 @@ function useSongBlob(file, name) {
 
             // Only auto-play audio if video is currently playing
             if (videoPlaying) {
-                let startTime = getAudioTimeForVideo(videoEl ? videoEl.time() : 0);
+                let startTime = getAudioTimeForVideo(seqTime());
                 if (startTime >= 0) {
                     audioElement.currentTime = startTime;
                     audioElement.play().then(() => { audioPlaying = true; }).catch(() => { audioPlaying = false; });
@@ -528,7 +528,7 @@ function applyPerEffectAudioSync() {
 
     let now = 0;
     if (audioElement && audioElement.readyState > 0) now = audioElement.currentTime;
-    else if (typeof videoEl !== 'undefined' && videoEl) now = videoEl.time();
+    else if (typeof videoEl !== 'undefined' && videoEl) now = seqTime();
 
     let doUI = (++_fxSyncUIFrame % 6 === 0); // throttle UI updates
 

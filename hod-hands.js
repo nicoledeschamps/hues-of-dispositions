@@ -1017,7 +1017,7 @@ function _gestureAudioRestart() {
         return;
     }
     if (typeof videoEl !== 'undefined' && videoEl && videoEl.elt) {
-        try { videoEl.elt.currentTime = 0; } catch(e) {}
+        try { seekSeq(0); } catch(e) {}
     }
 }
 

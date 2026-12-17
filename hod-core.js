@@ -509,6 +509,10 @@ const MASK_FEATHER = 0.3;
 // Timeline state
 let timelineSegments = [];
 let videoDuration = 0;
+// The video timeline clock. Timeline time is read and set only through these two,
+// so a sequence of clips can map it onto whichever clip is playing.
+function seqTime() { return videoEl ? videoEl.time() : 0; }
+function seekSeq(t) { if (videoEl) videoEl.time(t); }
 let audioDuration = 0;
 let selectedSegment = null;
 let selectedSegments = new Set();
@@ -5062,7 +5066,7 @@ function togglePlay() {
              syncPlayIcon(true);
              if (typeof syncOverlayPlayback === 'function') syncOverlayPlayback(true);
              if (audioElement && audioLoaded) {
-                 let audioTime = getAudioTimeForVideo(videoEl.time());
+                 let audioTime = getAudioTimeForVideo(seqTime());
                  if (audioTime >= 0) {
                      audioElement.currentTime = audioTime;
                      audioElement.play().then(() => { audioPlaying = true; }).catch(() => { audioPlaying = false; });
@@ -5081,7 +5085,7 @@ function togglePlay() {
 
 function restartVideo() {
     if (videoEl) {
-        videoEl.time(0);
+        seekSeq(0);
         if (audioElement && audioLoaded) {
             audioElement.currentTime = Math.max(0, getAudioTimeForVideo(0));
             if (audioElement.ended || audioElement.paused) {
@@ -5422,7 +5426,7 @@ function handleFile(event) {
             // Keep audio in sync with video — handles offset and loop modes
             window._timeupdateHandler = () => {
                 if (!audioElement || !audioLoaded || !videoPlaying) return;
-                let videoTime = videoEl.elt.currentTime;
+                let videoTime = seqTime();
                 let expectedAudioTime = getAudioTimeForVideo(videoTime);
 
                 if (loopMode === 'loop') {
@@ -5434,7 +5438,7 @@ function handleFile(event) {
                         if (drift > 0.2) audioElement.currentTime = expectedAudioTime;
                     }
                 } else if (loopMode === 'through') {
-                    if (audioElement.ended && videoEl.elt.currentTime < 1) {
+                    if (audioElement.ended && seqTime() < 1) {
                         let audioTime = getAudioTimeForVideo(0);
                         audioElement.currentTime = Math.max(0, audioTime);
                         audioElement.play().catch(() => { audioPlaying = false; });
@@ -6077,7 +6081,7 @@ function keyPressed(event) {
     if ((keyIsDown(91) || keyIsDown(93) || keyIsDown(17)) && (key === 'v' || key === 'V') && clipboardSegments.length > 0) {
         tlSaveState();
         let currentTime = (tlRulerMode === 'audio' && audioElement && audioLoaded)
-            ? audioElement.currentTime : (videoEl ? videoEl.time() : 0);
+            ? audioElement.currentTime : seqTime();
         let tlDur = getTimelineDuration();
         if (tlDur > 0) {
             let earliest = Math.min(...clipboardSegments.map(s => s.startTime));
@@ -6106,14 +6110,14 @@ function keyPressed(event) {
     }
 
     if (keyCode === LEFT_ARROW && videoLoaded && videoDuration > 0) {
-        let t = Math.max(0, videoEl.time() - 5);
-        videoEl.time(t);
+        let t = Math.max(0, seqTime() - 5);
+        seekSeq(t);
         if (audioElement && audioLoaded) audioElement.currentTime = Math.max(0, getAudioTimeForVideo(t));
         return false;
     }
     if (keyCode === RIGHT_ARROW && videoLoaded && videoDuration > 0) {
-        let t = Math.min(videoDuration, videoEl.time() + 5);
-        videoEl.time(t);
+        let t = Math.min(videoDuration, seqTime() + 5);
+        seekSeq(t);
         if (audioElement && audioLoaded) audioElement.currentTime = Math.max(0, getAudioTimeForVideo(t));
         return false;
     }

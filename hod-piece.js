@@ -70,7 +70,7 @@
         // Start through the app's own play button so its state (and the song) follow, then line the song
         // up with the piece's start. The piece ends by video time, so a slow frame can't cut it short.
         if (videoEl.elt.paused && typeof togglePlay === 'function') togglePlay();
-        videoEl.time(from);
+        seekSeq(from);
         const alignSong = () => {
             if (typeof audioElement === 'undefined' || !audioElement || typeof audioLoaded === 'undefined' || !audioLoaded) return;
             const at = typeof getAudioTimeForVideo === 'function' ? getAudioTimeForVideo(from) : from;
@@ -95,7 +95,7 @@
                     place();
                     return;
                 }
-                const byVideo = videoEl.elt.currentTime - from;
+                const byVideo = seqTime() - from;
                 const byClock = (performance.now() - began) / 1000;
                 // video time is the truth; the clock is a backstop if the video stalls or loops
                 const done = byVideo >= 0 && byVideo < len + 1 ? Math.max(byVideo, byClock - 1) : byClock;

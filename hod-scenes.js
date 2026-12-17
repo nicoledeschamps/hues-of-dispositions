@@ -345,7 +345,8 @@
             $('scene-play-icon').setAttribute('d', running ? 'M2 1h4v14H2zm8 0h4v14h-4z' : 'M3 1l12 7-12 7Z');
             lastPlay = running;
         }
-        const duration = loaded ? source.duration : 0, t = loaded ? source.currentTime : 0;
+        // The clock and scrubber show timeline time, not one clip's own time.
+        const duration = !loaded ? 0 : usingWebcam ? source.duration : videoDuration, t = loaded ? seqTime() : 0;
         scrub.disabled = !(file && duration > 0 && Number.isFinite(duration));
         if (!scrub.matches(':active')) scrub.value = scrub.disabled ? 0 : Math.round(1000 * t / duration);
         scrub.setAttribute('aria-valuetext', clock(t) + ' of ' + clock(duration));
@@ -578,8 +579,8 @@
     $('scene-play').onclick = () => togglePlay();
     $('scene-scrub').oninput = e => {
         if (!videoLoaded || usingWebcam) return;
-        const time = +e.target.value / 1000 * videoEl.elt.duration;
-        videoEl.elt.currentTime = time;
+        const time = +e.target.value / 1000 * videoDuration;
+        seekSeq(time);
         if (audioElement && audioLoaded && !videoAudioActive && !micActive) {
             audioElement.currentTime = Math.max(0, getAudioTimeForVideo(time));
         }

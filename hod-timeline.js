@@ -92,7 +92,7 @@ window.addEventListener('keydown', (e) => {
         if (tlDur > 0) {
             tlSaveState();
             let currentTime = (tlRulerMode === 'audio' && audioElement && audioLoaded)
-                ? audioElement.currentTime : (videoEl ? videoEl.time() : 0);
+                ? audioElement.currentTime : seqTime();
             let earliest = Math.min(...clipboardSegments.map(s => s.startTime));
             let newSegs = [];
             for (let clip of clipboardSegments) {
@@ -184,7 +184,7 @@ function _tlRestoreSnapshot(json) {
         updateOffsetLabel();
         refreshTimeline();
         if (audioElement && audioLoaded && videoEl) {
-            audioElement.currentTime = Math.max(0, getAudioTimeForVideo(videoEl.time()));
+            audioElement.currentTime = Math.max(0, getAudioTimeForVideo(seqTime()));
         }
         if (window._updateSyncPreview) window._updateSyncPreview();
     } else {
@@ -350,7 +350,7 @@ function seekToTimelinePosition(clientX) {
 
 function getTimelineCurrentTime() {
     if (tlRulerMode === 'audio' && audioElement && audioLoaded) return audioElement.currentTime;
-    return videoEl ? videoEl.time() : 0;
+    return seqTime();
 }
 
 function seekToTimelineTime(seekTime) {
@@ -361,10 +361,10 @@ function seekToTimelineTime(seekTime) {
         let videoTime = seekTime + audioOffset;
         if (videoDuration > 0) videoTime = ((videoTime % videoDuration) + videoDuration) % videoDuration;
         else videoTime = 0;
-        videoEl.time(videoTime);
+        seekSeq(videoTime);
         if (audioElement && audioLoaded) audioElement.currentTime = Math.max(0, seekTime);
     } else {
-        videoEl.time(Math.min(seekTime, videoDuration || seekTime));
+        seekSeq(Math.min(seekTime, videoDuration || seekTime));
         if (audioElement && audioLoaded) audioElement.currentTime = Math.max(0, getAudioTimeForVideo(seekTime));
     }
 }
@@ -376,7 +376,7 @@ function updateTimelinePlayhead() {
     if (tlRulerMode === 'audio' && audioElement && audioLoaded) {
         currentTime = audioElement.currentTime;
     } else {
-        currentTime = videoEl.time();
+        currentTime = seqTime();
     }
     let pct = timeToPercent(currentTime);
     ui.tlPlayhead.style.left = Math.max(0, Math.min(100, pct)) + '%';
@@ -961,7 +961,7 @@ function _updateSublanePlayhead(effectName, vr) {
     // is valid and must not fall through to video time.
     let audioReady = typeof audioElement !== 'undefined' && audioElement && (typeof audioLoaded === 'undefined' || audioLoaded);
     if (audioReady) now = audioElement.currentTime;
-    else if (typeof videoEl !== 'undefined' && videoEl) now = videoEl.time();
+    else if (typeof videoEl !== 'undefined' && videoEl) now = seqTime();
 
     let pct = (now - vr.start) / (vr.end - vr.start);
     if (pct < 0 || pct > 1) {
@@ -1487,7 +1487,7 @@ function applyTimelineEffects() {
     if (timelineSegments.length === 0) return;
     let currentTime = (tlRulerMode === 'audio' && audioElement && audioLoaded)
         ? audioElement.currentTime
-        : (videoEl ? videoEl.time() : 0);
+        : seqTime();
     let active = timelineSegments.filter(s => currentTime >= s.startTime && currentTime < s.endTime);
 
     // Reset to user's live mode so overrides revert when segments end
@@ -1763,7 +1763,7 @@ function setupTimelineUIListeners() {
             if (tlRulerMode === 'audio' && audioElement && audioLoaded) {
                 currentTime = audioElement.currentTime;
             } else {
-                currentTime = videoEl ? videoEl.time() : 0;
+                currentTime = seqTime();
             }
             addBlobSegmentAt(currentTime);
         });
@@ -2092,7 +2092,7 @@ function setupTimelineUIListeners() {
             _overviewCanvasDrawn = false;
             refreshTimeline();
             if (audioElement && audioLoaded && videoPlaying) {
-                audioElement.currentTime = Math.max(0, getAudioTimeForVideo(videoEl.time()));
+                audioElement.currentTime = Math.max(0, getAudioTimeForVideo(seqTime()));
             }
         }
 
@@ -2125,7 +2125,7 @@ function setupTimelineUIListeners() {
                 renderTimelineWaveform();
             }, () => {
                 if (audioElement && audioLoaded && videoPlaying) {
-                    audioElement.currentTime = Math.max(0, getAudioTimeForVideo(videoEl.time()));
+                    audioElement.currentTime = Math.max(0, getAudioTimeForVideo(seqTime()));
                 }
             });
         });
@@ -2143,7 +2143,7 @@ function setupTimelineUIListeners() {
             updateOffsetLabel();
             refreshTimeline();
             if (audioElement && audioLoaded && videoPlaying) {
-                audioElement.currentTime = Math.max(0, getAudioTimeForVideo(videoEl.time()));
+                audioElement.currentTime = Math.max(0, getAudioTimeForVideo(seqTime()));
             }
         });
     }
