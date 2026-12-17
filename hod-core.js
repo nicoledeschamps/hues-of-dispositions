@@ -511,8 +511,8 @@ let timelineSegments = [];
 let videoDuration = 0;
 // The video timeline clock. Timeline time is read and set only through these two,
 // so a sequence of clips can map it onto whichever clip is playing.
-function seqTime() { return videoEl ? videoEl.time() : 0; }
-function seekSeq(t) { if (videoEl) videoEl.time(t); }
+function seqTime() { return window.HODSequence ? HODSequence.time() : videoEl ? videoEl.time() : 0; }
+function seekSeq(t) { if (window.HODSequence) HODSequence.seek(t); else if (videoEl) videoEl.time(t); }
 let audioDuration = 0;
 let selectedSegment = null;
 let selectedSegments = new Set();
@@ -5054,7 +5054,8 @@ function togglePlay() {
         // Video mode: toggle video + audio
         videoPlaying = !videoPlaying;
         if (videoPlaying) {
-             videoEl.elt.loop = (loopMode === 'loop' || loopMode === 'through');
+             // In a sequence the last clip hands back to the first, so no clip loops by itself.
+             videoEl.elt.loop = !window.HODSequence?.many && (loopMode === 'loop' || loopMode === 'through');
              if (_isMobileDevice) frameRate(60); // restore full frame rate on play
              let playPromise = videoEl.elt.play();
              if (playPromise) {
@@ -5210,6 +5211,7 @@ function flipCamera() {
 // Stop any pending reads before revoking a local file. p5 also adds
 // <source> elements, so clearing only the parent src leaves a live URL.
 function retireVideoSource() {
+    window.HODSequence?.reset();   // later clips go with the video they follow
     const media = videoEl?.elt;
     if (media) {
         media.pause();
@@ -5363,11 +5365,25 @@ function stopWebcam() {
     syncPlayIcon(false);
 }
 
+function _isVideoFile(file) {
+    const ext = file.name.split('.').pop().toLowerCase();
+    return file.type.startsWith('video/') || ['mp4','mov','webm','m4v','avi','mkv','qt'].includes(ext);
+}
+
 function handleFile(event) {
     const _dbg = (msg) => { console.log('[Upload] ' + msg); if (window._uploadDebug) window._uploadDebug(msg); };
     _dbg('handleFile fired');
+    // Only the + Video picker adds clips. The demo and orbit photos always replace the video.
+    const picked = event.target === ui.fileInput ? Array.from(event.target.files || []).filter(_isVideoFile) : [];
+    if (picked.length && window.HODSequence?.canAppend()) {
+        picked.forEach(f => HODSequence.append(f));
+        event.target.value = '';
+        return;
+    }
     const file = event.target.files[0];
     if (!file) { _dbg('no file selected'); return; }
+    // Several picked at once: the first replaces the video, the rest follow it as clips.
+    const _followers = picked.length > 1 && picked[0] === file ? picked.slice(1) : [];
     window.HodOrbit?.cancelPhoto?.();   // a still from your orbit still being made won't replace this
     _dbg('media type=' + (file.type || '(empty)'));
     // iOS Safari may report empty file.type — fall back to extension check
@@ -5400,7 +5416,9 @@ function handleFile(event) {
             _dbg('createVideo callback fired — video ready');
             videoEl.volume(0); videoEl.loop(); videoEl.hide();
             videoLoaded = true; videoPlaying = true;
+            window.HODSequence?.begin(videoEl, file.name);
             window.HODScenes?.loaded(file);
+            _followers.forEach(f => HODSequence.append(f));
             // Refresh guide + canvas overlay when video loads (discovery state changed)
             try {
                 if (typeof renderGuide === 'function') renderGuide();
@@ -5462,14 +5480,17 @@ function handleFile(event) {
             videoEl.elt.addEventListener('timeupdate', window._timeupdateHandler);
             window._timeupdateVideoEl = videoEl.elt;
             // Capture duration for timeline
+            const _first = videoEl.elt;
             videoEl.elt.addEventListener('loadedmetadata', () => {
-                videoDuration = videoEl.elt.duration;
+                // In a sequence the length is the sum of the clips, set by HODSequence.
+                if (window.HODSequence?.many) return;
+                videoDuration = _first.duration;
                 renderTimelineSegments();
                 if (typeof refreshTimeline === 'function') refreshTimeline();
             });
             // Fallback if metadata already loaded
-            if (videoEl.elt.duration) {
-                videoDuration = videoEl.elt.duration;
+            if (_first.duration && !window.HODSequence?.many) {
+                videoDuration = _first.duration;
             }
             // The video's sound may have been read before its length was known: redraw at the real length.
             if (typeof refreshTimeline === 'function') refreshTimeline();

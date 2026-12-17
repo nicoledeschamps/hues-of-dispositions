@@ -1085,6 +1085,28 @@ function stopMicrophone() {
 // ═══ VIDEO AUDIO INPUT ═══
 let videoAudioActive = false;
 let _videoAudioSource = null; // MediaElementAudioSourceNode — can only be created once per element
+// Each clip of a sequence keeps its own source node, since an element can have only one.
+const _videoAudioSources = new WeakMap();
+function _videoSourceFor(el) {
+    let node = _videoAudioSources.get(el);
+    if (!node) { node = audioContext.createMediaElementSource(el); _videoAudioSources.set(el, node); }
+    return node;
+}
+
+// A cut moved playback to another clip: carry the video's sound across.
+function moveVideoAudio(fromEl, toEl) {
+    if (!videoAudioActive || !audioAnalyser || fromEl === toEl) return;
+    try {
+        const next = _videoSourceFor(toEl);
+        if (_videoAudioSource) { try { _videoAudioSource.disconnect(); } catch (e) {} }
+        fromEl.muted = true; fromEl.volume = 0;
+        next.connect(audioAnalyser);
+        toEl.volume = 1; toEl.muted = false;
+        _videoAudioSource = next;
+    } catch (e) {
+        console.warn('[Audio] Could not move video sound to the next clip:', e);
+    }
+}
 
 function toggleVideoAudio() {
     if (videoAudioActive) {
@@ -1120,9 +1142,9 @@ async function startVideoAudio() {
     if (audioGainNode) { try { audioGainNode.disconnect(); } catch(e){} }
 
     // createMediaElementSource can only be called once per element
-    if (!_videoAudioSource) {
+    if (!_videoAudioSource || _videoAudioSources.get(videoEl.elt) !== _videoAudioSource) {
         try {
-            _videoAudioSource = audioContext.createMediaElementSource(videoEl.elt);
+            _videoAudioSource = _videoSourceFor(videoEl.elt);
         } catch(e) {
             console.warn('[Audio] Could not create source from video element:', e);
             // We already disconnected the file graph above — restore it before bailing out
