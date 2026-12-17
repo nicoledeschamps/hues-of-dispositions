@@ -66,13 +66,13 @@ test('a slow fade to white passes untouched', () => {
 test('an 8 Hz white/black strobe stays under a 10% swing with the whole limiter', () => {
   const frames = []; for (let f = 0; f < 240; f++) frames.push(one(Math.floor(f / 4) % 2 ? 1 : 0));
   const out = run(frames);
-  assert.strictEqual(flashes(out.map(o => o.luma)), 0);
+  assert.ok(flashes(out.map(o => o.luma)) <= 0.5);   // the first jump only
 });
 
-test('a small 8 Hz strobe (15%) is softened from its very first change', () => {
+test('a small 8 Hz strobe (15%) is softened from its first jump back', () => {
   const frames = []; for (let f = 0; f < 240; f++) frames.push(one(0.4 + (Math.floor(f / 4) % 2 ? 0.15 : 0)));
   const out = run(frames);
-  assert.ok(out[4].hold > 0 && out[4].luma < 0.42, `first change got through: ${out[4].luma}`);
+  assert.ok(out[8].hold > 0, 'the quick jump back got through');
   assert.ok(swing(out, 60) < 0.1, `swing ${swing(out, 60)}`);
 });
 
@@ -89,11 +89,17 @@ test('a saturated red flicker is caught', () => {
   assert.ok(Math.max(...reds) - Math.min(...reds) < 0.1);
 });
 
-test('a sudden cut from black to white still fades in', () => {
-  const frames = []; for (let f = 0; f < 60; f++) frames.push(one(f < 10 ? 0 : 1));
+test('a single cut shows at once (one jump is not a flash)', () => {
+  const frames = []; for (let f = 0; f < 60; f++) frames.push(one(f < 10 ? 0.2 : 0.8));
   const out = run(frames);
-  assert.ok(out[10].hold > 0.9 && out[10].luma < 0.02, 'cut not held');
-  assert.ok(out[59].luma < 0.6, 'cut was not held back enough');
+  assert.ok(out.every(o => o.hold === 0), 'cut was held');
+  assert.ok(Math.abs(out[10].luma - 0.8) < 1e-6);
+});
+
+test('a cut and a quick cut back: the jump back is held', () => {
+  const frames = []; for (let f = 0; f < 60; f++) frames.push(one(f >= 10 && f < 16 ? 0.9 : 0.1)); // 100 ms
+  const out = run(frames);
+  assert.ok(out[16].hold > 0.9 && out[16].luma > 0.8, 'jump back got through');
 });
 
 test('after flicker stops the limit lets go without a jump', () => {
@@ -101,7 +107,8 @@ test('after flicker stops the limit lets go without a jump', () => {
   for (let f = 0; f < 60; f++) frames.push(one(Math.floor(f / 4) % 2 ? 0.7 : 0.4)); // 1 s of flicker
   for (let f = 0; f < 240; f++) frames.push(one(0.4));                             // then still
   const out = run(frames);
-  for (let f = 1; f < out.length; f++) assert.ok(Math.abs(out[f].luma - out[f - 1].luma) <= 0.6 / 60 + 1e-6 || out[f].hold === 0 && Math.abs(out[f].luma - out[f - 1].luma) < 0.021, `jump at ${f}`);
+  // Frame 4 is the first jump, shown as it is; from there on nothing jumps.
+  for (let f = 5; f < out.length; f++) assert.ok(Math.abs(out[f].luma - out[f - 1].luma) <= 0.6 / 60 + 1e-6 || out[f].hold === 0 && Math.abs(out[f].luma - out[f - 1].luma) < 0.021, `jump at ${f}`);
   assert.ok(Math.abs(out.at(-1).luma - 0.4) < 1e-6, 'never caught up');
 });
 
@@ -114,11 +121,12 @@ function flashes(values) {
 
 for (const hz of [2, 2.5, 3, 4, 6, 10, 15, 20, 30]) {
   for (const amp of [0.12, 0.2, 0.5, 1]) {
-    test(`a ${hz} Hz strobe of ${amp * 100}% reaches the screen as no flash at all`, () => {
+    test(`a ${hz} Hz strobe of ${amp * 100}% reaches the screen as its first jump only`, () => {
       const half = 60 / hz / 2, frames = [];
       for (let f = 0; f < 600; f++) frames.push(one(0.5 - amp / 2 + (Math.floor(f / half) % 2 ? amp : 0)));
       const out = run(frames).map(o => o.luma);
-      assert.strictEqual(flashes(out), 0, `${flashes(out)} flashes in 10 s (source has ${flashes(frames.map(x => x.luma[0]))})`);
+      // Only the strobe's first jump may reach the screen (a single change, half a flash); nothing after it.
+      assert.ok(flashes(out) <= 0.5, `${flashes(out)} flashes in 10 s (source has ${flashes(frames.map(x => x.luma[0]))})`);
     });
   }
 }

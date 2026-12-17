@@ -1,13 +1,13 @@
 // Flash-safe mode: on by default. Every finished frame passes through here before the screen, a
 // recording or the projector sees it. The picture is split into nine areas. When an area flickers
 // (its brightness, or saturated red, swings one way by 10% and back again within a third of a
-// second: the start of a flash under WCAG 2.3.1) or jumps 10% or more in one frame, the frame is
-// blended with the one before it. A jump may then fade in at 0.6 per second; a flickering area at
-// 0.3 per second for the next second, so between two quick reversals (under a third of a second
-// apart) the picture can't swing 10%: a strobe becomes a gentle wobble and never reaches the screen
-// as a flash. Changes under 10% are never a flash (WCAG) and are left alone.
-// Ordinary movement and slow light changes are not flicker and pass straight through: holding them
-// back left a trail behind everything that moved (about 100 ms of lag on a camera).
+// second: a flash under WCAG 2.3.1), the frame is blended with the one before it: the area may move
+// at most 0.3 per second for the next second, so between two quick reversals the picture can't
+// swing 10% again: a strobe becomes a gentle wobble. Changes under 10% are never a flash (WCAG).
+// A single cut (one jump, not followed by a quick jump back) is not a flash and shows at once:
+// fading every cut froze the old picture over the new one for most of a second, which read as lag.
+// Ordinary movement and slow light changes pass straight through too: holding them back left a
+// trail behind everything that moved (about 100 ms of lag on a camera).
 // Also used by: hod-audio.js (beat spacing), hod-core.js (FLASH overlay), hod-shader-fx.js (reseeds).
 (function () {
     'use strict';
@@ -22,7 +22,6 @@
     const FLASH_STEP = 0.1;       // WCAG: a flash is a pair of opposing changes of 10% or more
     const QUICK_MS = 333;         // opposing changes closer than this are flicker (3 a second)
     const FLICKER_HOLD_MS = 1000; // once an area flickers, keep the limit on for a second
-    const BIG_JUMP = 0.1;         // a single-frame jump this big (a flash's first half) is faded right away
     const FLICKER_RATE = 0.3;     // while flickering: 0.3/s x 333 ms = under a 10% swing between reversals
     const CATCH_UP = 0.02;        // keep fading until the picture is this close to the real one
 
@@ -101,7 +100,7 @@
         if (quickLuma || quickRed) st.flickerUntil = now + FLICKER_HOLD_MS;
         if (!st.shown) { st.shown = next; return 0; }
         const gap = worstGap(st.shown, next);
-        const limit = now < st.flickerUntil || gap > BIG_JUMP || (st.limiting && gap > CATCH_UP);
+        const limit = now < st.flickerUntil || (st.limiting && gap > CATCH_UP);
         const hold = limit ? holdAmount(st.shown, next, dt, now < st.flickerUntil ? FLICKER_RATE : RATE) : 0;
         st.limiting = hold > 0;
         st.shown = hold > 0 ? blend(st.shown, next, hold) : next;
@@ -193,7 +192,7 @@
     const api = {
         RATE, BEAT_GAP_MS, RESEED_MAX, FLASH_ALPHA_MAX,
         regionStats, holdAmount, blend, makeTracker, trackFlicker, makeState, step,
-        FLASH_STEP, QUICK_MS, FLICKER_HOLD_MS, BIG_JUMP, FLICKER_RATE,
+        FLASH_STEP, QUICK_MS, FLICKER_HOLD_MS, FLICKER_RATE,
         apply, reset, setOn,
         get on() { return on; }, state,
         beatGap: (ms) => (on ? Math.max(ms, BEAT_GAP_MS) : ms),
