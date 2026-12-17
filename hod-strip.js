@@ -155,7 +155,13 @@ window.HODStrip = (function () {
         clipKey = next;
         const focused = document.activeElement?.closest?.('.tl-clip')?.dataset.id;
         lane.replaceChildren();
-        if (!window.HODSequence?.many) return;
+        // One video still gets its block, so its ends can be trimmed.
+        const seq = window.HODSequence;
+        if (!seq?.many) {
+            if (!seq || seq.clips.length !== 1 || clips.length !== 1) return;
+            clips = seq.clips;
+        }
+        const single = clips.length === 1;
         clips.forEach((c, i) => {
             const block = document.createElement('div');
             block.className = 'tl-clip';
@@ -165,7 +171,8 @@ window.HODStrip = (function () {
             const chip = document.createElement('button');
             chip.className = 'tl-clip-chip';
             chip.type = 'button';
-            chip.title = 'Drag to reorder. Arrow keys move it, Alt+arrows trim its end, Alt+Shift+arrows its start, Delete removes it.';
+            chip.title = single ? 'Drag either edge to trim. Alt+arrows trim its end, Alt+Shift+arrows its start.'
+                : 'Drag to reorder. Arrow keys move it, Alt+arrows trim its end, Alt+Shift+arrows its start, Delete removes it.';
             chip.setAttribute('aria-label', 'Clip ' + (i + 1) + ' of ' + clips.length + ', ' + c.name + ', ' + clock(c.duration));
             chip.textContent = (i + 1) + '  ' + c.name.replace(/\.[^.]+$/, '') + '  ' + clock(c.duration);
             const remove = document.createElement('button');
@@ -173,6 +180,7 @@ window.HODStrip = (function () {
             remove.type = 'button';
             remove.textContent = '×';
             remove.setAttribute('aria-label', 'Remove clip ' + (i + 1) + ', ' + c.name);
+            remove.hidden = single;   // the only clip can't be removed; choose another video instead
             remove.onclick = () => { tlSaveState(); HODSequence.remove(i); };
             chip.onkeydown = e => {
                 const dir = e.key === 'ArrowLeft' ? -1 : e.key === 'ArrowRight' ? 1 : 0;
