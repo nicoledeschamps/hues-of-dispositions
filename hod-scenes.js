@@ -317,8 +317,13 @@
     }
 
 
+    // A looping or seeking clip briefly reports no frame. Once a source has shown
+    // one, keep it loaded, so the start-with-a-demo panel never flashes at the loop.
+    let shownSource = null;
     function paintUI(source, now) {
-        const loaded = !!(source && videoLoaded && source.readyState >= 2);
+        if (!source || !videoLoaded) shownSource = null;
+        else if (source.readyState >= 2) shownSource = source;
+        const loaded = !!source && videoLoaded && shownSource === source;
         const file = loaded && !usingWebcam;
         const play = $('scene-play'), scrub = $('scene-scrub');
         const running = file ? videoPlaying : audioPlaying;
