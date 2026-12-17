@@ -8,8 +8,26 @@
         bloom: ['#ff689d', '#ffbc89', '#fff0df'],
         tide: ['#47f7ed', '#869fff', '#e6fdff'],
         iris: ['#a593ff', '#ff83dd', '#ffffff'],
-        pearl: ['#fdfffc', '#c5c9cf', '#ffffff']
+        pearl: ['#fdfffc', '#c5c9cf', '#ffffff'],
+        moss: ['#2dff7a', '#14b851', '#d4ffe2'],
+        forest: ['#5f8f62', '#2f4d3a', '#bfd4ba'],
+        ember: ['#c8412f', '#7c2a3b', '#f3b48f'],
+        dusk: ['#6676c9', '#3d8b8a', '#cdd6ea'],
+        smoke: ['#9a97a2', '#5f5c68', '#e2e0e6'],
+        custom: ['#ed389a', '#82204f', '#fac3e1']
     };
+
+    // A set of three inks from one chosen color: the color, a deeper shade and a pale tint.
+    function inkFrom(hex) {
+        const rgb = hex.match(/[a-f0-9]{2}/gi).map(v => parseInt(v, 16));
+        const mix = (to, t) => '#' + rgb.map(v => Math.round(v + (to - v) * t).toString(16).padStart(2, '0')).join('');
+        return [hex.toLowerCase(), mix(0, .45), mix(255, .7)];
+    }
+    // Dark text on pale ink, white text on dark ink.
+    function textOn(hex) {
+        const [r, g, b] = hex.match(/[a-f0-9]{2}/gi).map(v => parseInt(v, 16) / 255);
+        return 0.2126 * r + 0.7152 * g + 0.0722 * b > .45 ? '#121018' : '#ffffff';
+    }
 
     function disc(ctx, x, y, radius, fill = true) {
         ctx.beginPath();
@@ -324,7 +342,7 @@
             const tx = Math.max(0, Math.min(w - tw, x)), ty = Math.max(0, Math.min(h - 22 * u, y - 22 * u));
             ctx.fillStyle = pal[2];
             ctx.fillRect(tx, ty, tw, 22 * u);
-            ctx.fillStyle = '#121018';
+            ctx.fillStyle = textOn(pal[2]);
             ctx.fillText(label, tx + 7 * u, ty + 11.5 * u);
         }
     }
@@ -410,5 +428,5 @@
     const LAYER_ORDER = ['glass', 'echo', 'strings', 'finder'];
     const DRAW = { glass, echo: afterimage, strings, finder };
     const HISTORY = [['echo', 53, 860], ['strings', 32, 560]];
-    root.HODRenderer = { Player, palettes, signal, order: LAYER_ORDER };
+    root.HODRenderer = { Player, palettes, inkFrom, signal, order: LAYER_ORDER };
 })(globalThis);

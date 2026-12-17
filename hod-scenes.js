@@ -17,7 +17,7 @@
         finder: 'Frame each target. The number is its ID. The percentage shows its share of the frame.'
     };
     const defaults = {
-        looks: [], mode: 'light', color: '#ed389a', input: 'kick', palette: 'bloom',
+        looks: [], mode: 'light', color: '#ed389a', input: 'kick', palette: 'bloom', ink: '#ed389a',
         amount: 78, response: 115, sensitivity: 85, limit: 8, min: 7, bridge: false
     };
     let config = { ...defaults };
@@ -86,6 +86,8 @@
                 const slider = $('scene-' + k);
                 if (!Number.isInteger(saved[k]) || saved[k] < +slider.min || saved[k] > +slider.max) return null;
             }
+            // The custom ink came later: older saves have none.
+            if (!/^#[a-f0-9]{6}$/i.test(saved.ink)) saved.ink = defaults.ink;
             return Object.fromEntries(Object.keys(defaults).map(k => [k, saved[k]]));
         } catch (_) { return null; }
     }
@@ -148,6 +150,9 @@
         for (const o of input.querySelectorAll('option[value="pinch"], option[value="span"]')) o.disabled = layered();
         _updateTrackingStatusRow();
         for (const btn of by('[data-ink]')) pressed(btn, btn.dataset.ink === config.palette);
+        setInk(config.ink);
+        if ($('scene-ink').value !== config.ink) $('scene-ink').value = config.ink;
+        $('scene-ink-pick').toggleAttribute('data-on', config.palette === 'custom');
         word($('scene-description'), layered() ?
             lookNames(on) + ' on top of the boxes. These controls shape the added looks. Tap a look again to remove it.' :
             on.length > 1 ? lookNames(on) + ', layered. Tap a look again to remove it.' : looks[on[0]] || '');
@@ -533,6 +538,13 @@
         b.style.setProperty('--ink1', ink[0]); b.style.setProperty('--ink2', ink[1]);
         b.addEventListener('click', () => { config.palette = b.dataset.ink; sync(); });
     }
+    // Custom ink: any color, turned into a set of three.
+    function setInk(hex) {
+        config.ink = hex;
+        palettes.custom = HODRenderer.inkFrom(hex);
+        $('scene-ink-pick').style.setProperty('--ink1', hex);
+    }
+    $('scene-ink').addEventListener('input', e => { setInk(e.target.value); config.palette = 'custom'; sync(); });
     for (const k of ranges) {
         const slider = $('scene-' + k);
         slider.addEventListener('input', () => { config[k] = +slider.value; sync(); });

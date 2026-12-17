@@ -213,13 +213,21 @@ body.scene-open :is(#left-panel, #right-panel, #section-intro, #canvas-stage, #c
 }
 #hod-scenes input[type="range"]::-webkit-slider-runnable-track { background: #3c3d46; height: 3px; }
 #hod-scenes input[type="range"]::-webkit-slider-thumb { background: var(--sc-rose); height: 13px; width: 13px; margin-top: -5px; border: none; border-radius: 50%; }
-.sc-palette { margin: 11px 0 15px; gap: 13px; }
+.sc-palette { margin: 11px 0 15px; gap: 7px; flex-wrap: wrap; }
 .sc-palette span { margin-right: auto; }
 #hod-scenes .sc-palette button {
-    padding: 0; min-height: 22px; width: 22px; height: 22px; border-radius: 50%; border: none;
+    padding: 0; min-height: 20px; width: 20px; height: 20px; border-radius: 50%; border: none;
     background: linear-gradient(118deg, var(--ink1) 50%, var(--ink2) 50%);
 }
-.sc-palette button[aria-pressed="true"] { outline: 1px solid #ffe0e9; outline-offset: 3px; }
+.sc-palette button[aria-pressed="true"], .sc-palette .sc-ink-pick[data-on] { outline: 1px solid #ffe0e9; outline-offset: 3px; }
+/* Custom ink: a rainbow ring around the chosen color; the color input fills it invisibly. */
+.sc-palette .sc-ink-pick {
+    position: relative; width: 20px; height: 20px; border-radius: 50%; cursor: pointer; flex: none;
+    background: radial-gradient(circle, var(--ink1, #ed389a) 52%, transparent 54%),
+        conic-gradient(#ff5d5d, #ffd25d, #5dff8a, #5dd8ff, #8a5dff, #ff5dd8, #ff5d5d);
+}
+.sc-palette .sc-ink-pick input { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; cursor: pointer; border: 0; padding: 0; }
+.sc-palette .sc-ink-pick:focus-within { outline: 2px solid var(--sc-rose); outline-offset: 3px; }
 .sc-rail details { padding: 12px 0; border-block: 1px solid var(--sc-line); }
 .sc-rail summary { cursor: pointer; color: #d8d5db; font-size: 12px; }
 .sc-rail summary:hover { color: var(--sc-rose); }
