@@ -5192,7 +5192,7 @@
     <link rel="stylesheet" href="hod-studio.css?v=20261214-studio">
     <link rel="stylesheet" href="hod-scenes.css?v=20261216-layers">
     <link rel="stylesheet" href="hod-points.css?v=20261214-studio">
-    <link rel="stylesheet" href="hod-workspace.css?v=20261214-studio">
+    <link rel="stylesheet" href="hod-workspace.css?v=20261216-seq3">
     <!-- Mobile debug console (eruda) — triple-tap Saturn icon to toggle -->
     <script>
     (function(){
@@ -5436,6 +5436,7 @@
                     <select id="tl-effect-add" aria-label="Add an effect at the playhead"><option value="">Choose an effect</option></select>
                 </label>
                 <button id="tl-btn-add-blob" title="Save your tracking settings at the playhead">+ Tracking</button>
+                <label for="videoUpload" id="tl-add-clip" class="tl-add" role="button" tabindex="0" title="Add video clips after the last one">+ Clip</label>
                 <button id="tl-btn-sync" title="Place effects on detected beats" aria-controls="tl-sync-row" aria-expanded="false">Beat sync</button>
                 <div class="tl-spacer"></div>
                 <button id="tl-range" title="Choose a range to record" aria-pressed="false">Range</button>
@@ -7296,13 +7297,13 @@
 
 <!-- App modules (order matters: core → fx → audio → timeline → mask → tracking) -->
 <script src="hod-flash-safe.js?v=20261214-studio"></script>
-<script src="hod-core.js?v=20261216-seq2"></script>
+<script src="hod-core.js?v=20261216-seq3"></script>
 <script src="hod-fx.js?v=20261214-studio"></script>
 <script src="hod-shader-fx.js?v=20261214-studio"></script>
 <script src="hod-overlay.js?v=20261214-studio"></script>
 <script src="hod-audio.js?v=20261216-seq2"></script>
-<script src="hod-timeline.js?v=20261216-seq1"></script>
-<script src="hod-sequence.js?v=20261216-seq2"></script>
+<script src="hod-timeline.js?v=20261216-seq3"></script>
+<script src="hod-sequence.js?v=20261216-seq3"></script>
 <script src="hod-mask.js?v=20261214-studio"></script>
 <script src="hod-email-blobs.js?v=20261214-studio"></script>
 <script src="delaunator-5.1.0.min.js?v=20261214-studio"></script>
@@ -7329,7 +7330,7 @@
 <script src="hod-scenes.js?v=20261216-seq2"></script>
 <script src="hod-looks.js?v=20261214-studio"></script>
 <script src="hod-frame.js?v=20261214-studio"></script>
-<script src="hod-strip.js?v=20261214-studio"></script>
+<script src="hod-strip.js?v=20261216-seq3"></script>
 <script src="hod-workspace.js?v=20261214-studio"></script>
 
 <!-- MediaPipe Interactive Segmenter (AI Magic Mask) -->

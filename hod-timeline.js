@@ -157,9 +157,10 @@ const TL_UNDO_MAX = 50;
 let tlUndoStack = [];
 let tlRedoStack = [];
 
-// A snapshot holds the clips and the audio offset, so sliding the sound can be undone too.
+// A snapshot holds the clips, the audio offset and the order of video clips, so
+// sliding the sound and adding, moving or removing a video clip can be undone too.
 function _tlSnapshot() {
-    return JSON.stringify({ segs: timelineSegments, offset: audioOffset });
+    return JSON.stringify({ segs: timelineSegments, offset: audioOffset, videos: window.HODSequence?.order() });
 }
 
 function tlSaveState() {
@@ -172,6 +173,7 @@ function _tlRestoreSnapshot(json) {
     let snap = JSON.parse(json);
     let segs = Array.isArray(snap) ? snap : snap.segs; // older snapshots were the bare clip list
     timelineSegments = segs;
+    if (!Array.isArray(snap) && snap.videos) window.HODSequence?.setOrder(snap.videos);
     let maxId = 0;
     for (let s of timelineSegments) if (s.id > maxId) maxId = s.id;
     nextSegId = Math.max(nextSegId, maxId + 1); // Never decrease — prevents ID collisions with redo stack

@@ -5,9 +5,10 @@ window.HODStrip = (function () {
     const $ = id => document.getElementById(id);
     const tray = $('timeline-container'), film = $('tl-film'), state = $('tl-film-state');
     const settings = $('tl-settings'), options = $('tl-options');
-    const frames = [];
     const samples = 24;
-    let decoder = null, source = '', key = '', duration = 0, wait;
+    // Thumbnails per clip address. A sequence decodes its clips one at a time.
+    const reels = new Map();      // url -> { duration, frames: [] }
+    let decoder = null, decoding = '', key = '', wait, clipKey = '';
     let lastStamp = -1;
 
     function stamp(time) {
@@ -20,6 +21,7 @@ window.HODStrip = (function () {
 
     function stopDecoder() {
         clearTimeout(wait);
+        decoding = '';
         if (!decoder) return;
         const video = decoder;
         decoder = null;
@@ -30,60 +32,94 @@ window.HODStrip = (function () {
 
     function release() {
         stopDecoder();
-        frames.length = 0;
-        source = key = '';
-        duration = 0;
+        reels.clear();
+        key = clipKey = '';
         film.width = 1;
         state.hidden = false;
+        renderClips([]);
         settings.setAttribute('aria-expanded', 'false');
         options.hidden = true;
         tray.classList.remove('trimming');
         $('tl-range').setAttribute('aria-pressed', 'false');
     }
 
+    // The clips on the Video row, in timeline order: one for a single video.
+    function list() {
+        const video = videoLoaded && !usingWebcam && videoEl?.elt;
+        if (!video) return [];
+        const local = url => url && /^(blob:|data:video\/)/.test(url) ? url : '';
+        if (window.HODSequence?.many) return HODSequence.clips.map(c => ({ ...c, url: local(c.url) }));
+        const url = local(video.currentSrc || video.src);
+        return url ? [{ id: 0, name: '', url, start: 0, duration: videoDuration }] : [];
+    }
+
     function paint() {
-        if (!frames.length || !film.clientWidth || !duration) return;
+        const clips = list();
+        if (!clips.length || !film.clientWidth || !videoDuration) return;
         const vr = getVisibleTimeRange();
         const dpr = Math.min(2, window.devicePixelRatio || 1);
         const w = Math.round(film.clientWidth * dpr), h = Math.round(film.clientHeight * dpr);
         const start = vr.start + (tlRulerMode === 'audio' ? audioOffset : 0);
-        const next = [w, h, start, vr.duration, frames.length].join('|');
+        const ready = clips.map(c => (reels.get(c.url)?.frames.length || 0) + ':' + c.start + ':' + c.duration).join(',');
+        const next = [w, h, start, vr.duration, ready].join('|');
         if (!h || key === next) return;
         key = next;
         film.width = w;
         film.height = h;
         const ctx = film.getContext('2d');
         const n = Math.ceil(w / (h * 1.73));
+        let drawn = false;
         for (let i = 0; i < n; i++) {
             const time = start + (i + .5) / n * vr.duration;
-            if (time < 0 || time >= duration) continue;
-            const index = Math.min(frames.length - 1, Math.floor(time / duration * samples));
+            const clip = clips.find(c => time >= c.start && time < c.start + c.duration);
+            const reel = clip && reels.get(clip.url);
+            if (!reel || !reel.frames.length) continue;
+            const k = Math.floor((time - clip.start) / reel.duration * samples);
+            if (k >= reel.frames.length) continue;
             const x = Math.round(i * w / n);
-            ctx.drawImage(frames[index], x, 0, Math.round((i + 1) * w / n) - x - 1, h);
+            ctx.drawImage(reel.frames[Math.max(0, k)], x, 0, Math.round((i + 1) * w / n) - x - 1, h);
+            drawn = true;
         }
-        state.hidden = true;
+        // A dark seam marks each cut.
+        ctx.fillStyle = '#0d0e12';
+        for (const c of clips.slice(1)) {
+            const x = (c.start - start) / vr.duration * w;
+            if (x > 0 && x < w) ctx.fillRect(Math.round(x) - dpr, 0, 2 * dpr, h);
+        }
+        if (drawn) state.hidden = true;
+    }
+
+    // Decode the next clip that has no thumbnails yet.
+    function pump() {
+        if (decoder) return;
+        const todo = list().find(c => c.url && !reels.has(c.url));
+        if (todo) decode(todo.url);
     }
 
     function decode(url) {
         const v = document.createElement('video');
+        const reel = { duration: 0, frames: [] };
+        reels.set(url, reel);
         decoder = v;
+        decoding = url;
         v.muted = v.playsInline = true;
         v.preload = 'auto';
+        const finish = () => { stopDecoder(); pump(); };
         const fail = () => {
             if (v !== decoder) return;
-            if (!frames.length) state.textContent = 'Preview unavailable';
-            stopDecoder();
+            if (!reel.frames.length && list().length < 2) state.textContent = 'Preview unavailable';
+            finish();
         };
         const sample = () => {
             clearTimeout(wait);
-            if (frames.length === samples) { stopDecoder(); return; }
+            if (reel.frames.length === samples) { finish(); return; }
             wait = setTimeout(fail, 6000);
-            v.currentTime = (frames.length + .5) / samples * duration;
+            v.currentTime = (reel.frames.length + .5) / samples * reel.duration;
         };
         v.onloadedmetadata = () => {
             if (v !== decoder) return;
             if (!Number.isFinite(v.duration) || v.duration <= 0) { fail(); return; }
-            duration = v.duration;
+            reel.duration = v.duration;
             sample();
         };
         v.onseeked = () => {
@@ -95,7 +131,7 @@ window.HODStrip = (function () {
             const scale = Math.max(frame.width / v.videoWidth, frame.height / v.videoHeight);
             const w = v.videoWidth * scale, h = v.videoHeight * scale;
             frame.getContext('2d').drawImage(v, (frame.width - w) / 2, (frame.height - h) / 2, w, h);
-            frames.push(frame);
+            reel.frames.push(frame);
             paint();
             sample();
         };
@@ -104,27 +140,112 @@ window.HODStrip = (function () {
         v.src = url;
     }
 
+    // Each clip of a sequence gets a block: drag its chip to reorder, × removes it.
+    const lane = document.createElement('div');
+    lane.id = 'tl-clips';
+    film.after(lane);
+    const clock = s => Math.floor(s / 60) + ':' + String(Math.floor(s % 60)).padStart(2, '0');
+
+    function renderClips(clips) {
+        const shift = tlRulerMode === 'audio' ? -audioOffset : 0;
+        const next = clips.map(c => [c.id, c.start, c.duration].join(':')).join(',') + '|' +
+            [getVisibleTimeRange().start, getVisibleTimeRange().duration, shift].join(':');
+        if (next === clipKey) return;
+        clipKey = next;
+        const focused = document.activeElement?.closest?.('.tl-clip')?.dataset.id;
+        lane.replaceChildren();
+        if (clips.length < 2) return;
+        clips.forEach((c, i) => {
+            const block = document.createElement('div');
+            block.className = 'tl-clip';
+            block.dataset.id = c.id;
+            block.style.left = timeToPercent(c.start + shift) + '%';
+            block.style.width = (timeToPercent(c.start + c.duration + shift) - timeToPercent(c.start + shift)) + '%';
+            const chip = document.createElement('button');
+            chip.className = 'tl-clip-chip';
+            chip.type = 'button';
+            chip.title = 'Drag to reorder. Arrow keys move it, Delete removes it.';
+            chip.setAttribute('aria-label', 'Clip ' + (i + 1) + ' of ' + clips.length + ', ' + c.name + ', ' + clock(c.duration));
+            chip.textContent = (i + 1) + '  ' + c.name.replace(/\.[^.]+$/, '') + '  ' + clock(c.duration);
+            const remove = document.createElement('button');
+            remove.className = 'tl-clip-remove';
+            remove.type = 'button';
+            remove.textContent = '×';
+            remove.setAttribute('aria-label', 'Remove clip ' + (i + 1) + ', ' + c.name);
+            remove.onclick = () => { tlSaveState(); HODSequence.remove(i); };
+            chip.onkeydown = e => {
+                const to = e.key === 'ArrowLeft' ? i - 1 : e.key === 'ArrowRight' ? i + 1 : null;
+                if (to !== null && to >= 0 && to < clips.length) {
+                    e.preventDefault(); e.stopPropagation();
+                    tlSaveState(); HODSequence.move(i, to);
+                    lane.querySelector('[data-id="' + c.id + '"] .tl-clip-chip')?.focus();
+                } else if (e.key === 'Delete' || e.key === 'Backspace') {
+                    e.preventDefault(); e.stopPropagation();
+                    tlSaveState(); HODSequence.remove(i);
+                }
+            };
+            chip.onpointerdown = e => drag(e, block, i, clips);
+            block.append(chip, remove);
+            lane.append(block);
+        });
+        if (focused) lane.querySelector('[data-id="' + focused + '"] .tl-clip-chip')?.focus();
+    }
+
+    function drag(e, block, from, clips) {
+        if (e.button) return;
+        e.preventDefault();
+        const chip = e.currentTarget, x0 = e.clientX, rect = lane.getBoundingClientRect();
+        const vr = getVisibleTimeRange(), shift = tlRulerMode === 'audio' ? -audioOffset : 0;
+        let moved = false;
+        chip.setPointerCapture(e.pointerId);
+        chip.onpointermove = ev => {
+            const dx = ev.clientX - x0;
+            if (!moved && Math.abs(dx) < 4) return;
+            moved = true;
+            block.classList.add('dragging');
+            block.style.transform = 'translateX(' + dx + 'px)';
+        };
+        const done = ev => {
+            chip.onpointermove = chip.onpointerup = chip.onpointercancel = null;
+            block.classList.remove('dragging');
+            block.style.transform = '';
+            if (!moved || ev.type === 'pointercancel') return;
+            // Drop where the clip's middle lands among the other clips' middles.
+            const c = clips[from];
+            const mid = c.start + c.duration / 2 + (ev.clientX - x0) / rect.width * vr.duration;
+            let to = clips.filter((o, j) => j !== from && o.start + o.duration / 2 < mid).length;
+            if (to !== from) { tlSaveState(); HODSequence.move(from, to); }
+        };
+        chip.onpointerup = chip.onpointercancel = done;
+    }
+
     function refresh() {
         if (!tray.offsetWidth || !film.clientWidth) return;
         const video = videoLoaded && !usingWebcam && videoEl?.elt;
-        const url = video && (video.currentSrc || video.src);
-        const local = url && /^(blob:|data:video\/)/.test(url) ? url : '';
         const range = $('tl-range');
         range.disabled = !video || !videoDuration;
         range.title = range.disabled ? 'Choose a video file to record a range' : 'Choose a range to record';
-        if (local !== source) {
-            release();
-            source = local;
-            if (source) {
-                state.textContent = 'Reading frames…';
-                decode(source);
-            }
+        const clips = list();
+        // Forget thumbnails of clips that are gone (a new video, or the camera).
+        const urls = new Set(clips.map(c => c.url).filter(Boolean));
+        for (const url of reels.keys()) {
+            if (urls.has(url)) continue;
+            if (url === decoding) stopDecoder();
+            reels.delete(url);
+            key = '';
         }
-        if (!source) {
+        if (!urls.size) {
+            if (reels.size || clipKey) release();
             const label = usingWebcam ? 'Live camera' : video ? 'Video' : 'Add a video';
+            state.hidden = false;
             if (state.textContent !== label) state.textContent = label;
+        } else if (![...urls].some(u => reels.get(u)?.frames.length)) {
+            state.hidden = false;
+            state.textContent = 'Reading frames…';
         }
+        pump();
         paint();
+        renderClips(clips);
         stamp(getTimelineCurrentTime());
     }
 

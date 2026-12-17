@@ -4,8 +4,9 @@
 // that is playing; videoEl always points at that clip.
 window.HODSequence = (function () {
     'use strict';
-    let clips = [];          // { el, url, name, duration, start }
-    let index = 0;
+    let clips = [];          // { id, el, url, name, duration, start }
+    let removed = [];        // taken out of the sequence but kept, so undo can bring them back
+    let index = 0, nextId = 1;
 
     const many = () => clips.length > 1;
     const loops = () => loopMode === 'loop' || loopMode === 'through';
@@ -20,7 +21,10 @@ window.HODSequence = (function () {
             videoDuration = t;
             // One clip loops by itself. In a sequence the last clip hands back to the first.
             for (const c of clips) c.el.elt.loop = false;
-        } else if (clips[0]) clips[0].el.elt.loop = loops();
+        } else if (clips[0]) {
+            if (clips[0].duration) videoDuration = clips[0].duration;
+            clips[0].el.elt.loop = loops();
+        }
         if (typeof renderTimelineSegments === 'function') renderTimelineSegments();
         if (typeof refreshTimeline === 'function') refreshTimeline();
     }
@@ -37,14 +41,15 @@ window.HODSequence = (function () {
 
     // handleFile made a new first clip. Any earlier list was retired with the old video.
     function begin(el, name) {
-        clips = [{ el, url: currentVideoUrl, name, duration: el.elt.duration || 0, start: 0 }];
+        clips = [{ id: nextId++, el, url: currentVideoUrl, name, duration: el.elt.duration || 0, start: 0 }];
+        removed = [];
         index = 0;
         watch(clips[0]);
     }
 
     // Remove every clip element except the one retireVideoSource is about to retire.
     function reset() {
-        for (const c of clips) {
+        for (const c of [...clips, ...removed]) {
             if (c.el === videoEl) continue;
             const media = c.el.elt;
             media.pause();
@@ -63,6 +68,7 @@ window.HODSequence = (function () {
             if (old && clips.some(c => c.url === old)) URL.revokeObjectURL(old);
         }
         clips = [];
+        removed = [];
         index = 0;
     }
 
@@ -78,7 +84,7 @@ window.HODSequence = (function () {
         el.elt.muted = true;
         el.elt.preload = 'auto';
         el.elt.setAttribute('playsinline', '');
-        const clip = { el, url, name: file.name, duration: 0, start: 0 };
+        const clip = { id: nextId++, el, url, name: file.name, duration: 0, start: 0 };
         clips.push(clip);
         watch(clip);
         el.elt.addEventListener('seeked', () => { if (el === videoEl) resetShaderHistory(); });
@@ -108,6 +114,7 @@ window.HODSequence = (function () {
             prev.elt.pause();
             videoEl = next.el;
             index = i;
+            if (typeof ui !== 'undefined' && ui.fileName) { ui.fileName.innerText = next.name; ui.fileName.title = next.name; }
             // The song follows timeline time through the time-update handler.
             const tick = window._timeupdateHandler;
             if (tick) {
@@ -134,6 +141,47 @@ window.HODSequence = (function () {
         if (typeof syncPlayIcon === 'function') syncPlayIcon(false);
     }
 
+    // After the list changes, keep the clip that was playing; if it was taken out,
+    // continue with the clip that now sits in its place.
+    function settle(playing, at) {
+        layout();
+        const i = clips.indexOf(playing);
+        if (i >= 0) { index = i; return; }
+        go(Math.min(at, clips.length - 1), 0);
+        playing.el.elt.pause();
+    }
+
+    function move(from, to) {
+        if (from === to || !clips[from] || to < 0 || to >= clips.length) return;
+        const playing = current();
+        const [c] = clips.splice(from, 1);
+        clips.splice(to, 0, c);
+        settle(playing, index);
+    }
+
+    function remove(i) {
+        if (!many() || !clips[i]) return;
+        const playing = current(), at = index;
+        const [c] = clips.splice(i, 1);
+        c.el.elt.pause();
+        removed.push(c);
+        settle(playing, at);
+    }
+
+    // Undo and redo hand back a list of clip ids.
+    const order = () => clips.map(c => c.id);
+    function setOrder(ids) {
+        if (!Array.isArray(ids) || ids.join() === order().join()) return;
+        const all = [...clips, ...removed];
+        const next = ids.map(id => all.find(c => c.id === id)).filter(Boolean);
+        if (!next.length) return;
+        const playing = current(), at = index;
+        clips = next;
+        removed = all.filter(c => !next.includes(c));
+        for (const c of removed) c.el.elt.pause();
+        settle(playing, at);
+    }
+
     function time() {
         if (!many() || !current()) return videoEl ? videoEl.time() : 0;
         return current().start + videoEl.elt.currentTime;
@@ -152,9 +200,9 @@ window.HODSequence = (function () {
     }
 
     return {
-        begin, reset, append, canAppend, time, seek, layout,
+        begin, reset, append, canAppend, time, seek, layout, move, remove, order, setOrder,
         get many() { return many(); },
-        get clips() { return clips.map(c => ({ name: c.name, start: c.start, duration: c.duration })); },
+        get clips() { return clips.map(c => ({ id: c.id, name: c.name, url: c.url, start: c.start, duration: c.duration })); },
         get index() { return index; }
     };
 })();

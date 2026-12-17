@@ -496,3 +496,24 @@ body #top-bar {
 #hod-scenes .fx-inline-slider input[type="range"]::-webkit-slider-runnable-track {
     background: linear-gradient(to right, var(--slider-thumb) var(--fx-live, 0%), #3c3d46 var(--fx-live, 0%));
 }
+
+/* Video clips in a sequence: one outlined block per clip over the film strip.
+   Only the chip and × take the pointer, so the film itself still scrubs. */
+#timeline-container #tl-clips { position: absolute; left: 0; top: 0; width: 100%; height: var(--tl-film-h); pointer-events: none; z-index: 2; }
+#timeline-container .tl-clip {
+    position: absolute; top: 0; height: 100%; box-sizing: border-box;
+    border: 1px solid #f3c2d2a6; border-radius: 4px; pointer-events: none;
+}
+#timeline-container .tl-clip.dragging { z-index: 3; border-color: #fff; box-shadow: 0 4px 14px #000a; opacity: .9; }
+#timeline-container .tl-clip :is(.tl-clip-chip, .tl-clip-remove) {
+    position: absolute; top: 3px; pointer-events: auto; border: 0; border-radius: 3px;
+    background: #121117d9; color: #f6e4ec; font: 500 10.5px/16px 'Inter', sans-serif; padding: 0 6px;
+}
+#timeline-container .tl-clip-chip {
+    left: 3px; max-width: calc(100% - 30px); overflow: hidden; text-overflow: ellipsis; white-space: pre;
+    cursor: grab; touch-action: none; text-align: left;
+}
+#timeline-container .tl-clip.dragging .tl-clip-chip { cursor: grabbing; }
+#timeline-container .tl-clip-remove { right: 3px; width: 18px; padding: 0; text-align: center; cursor: pointer; }
+#timeline-container .tl-clip :is(.tl-clip-chip, .tl-clip-remove):hover { background: #2c1d24; color: #fff; }
+#timeline-container .tl-clip :is(.tl-clip-chip, .tl-clip-remove):focus-visible { outline: 2px solid #fab5ca; outline-offset: 1px; }

@@ -5376,6 +5376,7 @@ function handleFile(event) {
     // Only the + Video picker adds clips. The demo and orbit photos always replace the video.
     const picked = event.target === ui.fileInput ? Array.from(event.target.files || []).filter(_isVideoFile) : [];
     if (picked.length && window.HODSequence?.canAppend()) {
+        if (typeof tlSaveState === 'function') tlSaveState();
         picked.forEach(f => HODSequence.append(f));
         event.target.value = '';
         return;
