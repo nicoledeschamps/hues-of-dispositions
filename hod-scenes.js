@@ -26,7 +26,17 @@
     const ranges = ['amount', 'response', 'sensitivity', 'limit', 'min'];
     const follows = $('scene-follow'), input = $('scene-input');
     let enabled = false, comparing = false, picking = false, started = false;
-    let demoFile = null, request = 0, awaitsPlayback = false, previousSource = null;
+    let demoFile = null, demoSilent = false, request = 0, awaitsPlayback = false, previousSource = null;
+    // Sample videos for the Samples menu. Stock clips are from Pexels (free to use and edit).
+    const SAMPLES = [
+        { name: 'Hues loop', file: 'hues-loop.mp4', sound: true },
+        { name: 'Fog over trees', file: 'hues-fog.mp4', sound: true },
+        { name: 'Rain at night', file: 'hues-rain.mp4', sound: true },
+        { name: 'Neon in the rain', file: 'hues-neon.mp4', sound: true },
+        { name: 'Dark ocean', file: 'hues-ocean.mp4' },
+        { name: 'Smoke', file: 'hues-smoke.mp4' },
+        { name: 'Orchid blooming', file: 'hues-bloom.mp4' }
+    ];
     let lastUI = -Infinity, lastSound = -Infinity, lastPlay = null, signal = 0;
     let colorPickMap = null, inspecting = false, maskKey = null;
     const mask = document.createElement('canvas'), maskCtx = mask.getContext('2d');
@@ -198,20 +208,23 @@
         $('scene-callout').hidden = !message;
     }
 
-    async function demo(kind) {
+    async function demo(kind, sample = SAMPLES[0]) {
         if (awaitsPlayback || isRecording || recordingPending) return;
         const poses = kind === 'hands';
+        demoSilent = !poses && !sample.sound;
         const id = ++request;
         window.HodOrbit?.cancelPhoto?.();
         initAudioContext();
         awaitsPlayback = true;
         notice('Loading demo…');
         try {
-            const r = await fetch(poses ? window.HODPoseURL || 'hues-hands.mp4' : window.HODSampleURL || 'hues-loop.mp4');
+            const url = poses ? window.HODPoseURL || 'hues-hands.mp4'
+                : sample === SAMPLES[0] ? window.HODSampleURL || sample.file : sample.file;
+            const r = await fetch(url);
             if (!r.ok) throw new Error('No sample');
             const blob = await r.blob();
             if (id !== request) return;
-            demoFile = new File([blob], poses ? 'Hand poses.mp4' : 'Hues loop.mp4', { type: 'video/mp4' });
+            demoFile = new File([blob], poses ? 'Hand poses.mp4' : sample.name + '.mp4', { type: 'video/mp4' });
             if (poses) {
                 const mode = $('hand-frame-mode');
                 mode.value = 'video';
@@ -249,7 +262,8 @@
         resetFrame();
         setCompare(false);
         lastSound = -Infinity;
-        if (sample && !videoAudioActive) videoSound();
+        // Samples without their own sound wait for a song instead of showing a sound warning.
+        if (sample && !videoAudioActive && !demoSilent) videoSound();
     }
 
     function usesHands() { return points.selected ? points.usesHands : enabled && config.mode === 'hands'; }
@@ -592,7 +606,38 @@
     $('scene-camera').onclick = () => { ++request; awaitsPlayback = false; notice(''); ui.webcamBtn.click(); };
     $('scene-sound').onclick = videoSound;
     $('frame-load-demo').onclick = () => demo('hands');
-    $('scene-demo').onclick = $('scene-start').onclick = () => demo();
+    $('scene-start').onclick = () => demo();
+    // Samples menu: a short list under the button.
+    const menu = $('scene-samples'), menuBtn = $('scene-demo');
+    for (const s of SAMPLES) {
+        const item = document.createElement('button');
+        item.type = 'button';
+        item.setAttribute('role', 'menuitem');
+        item.textContent = s.name;
+        item.onclick = () => { closeSamples(); demo(undefined, s); };
+        menu.append(item);
+    }
+    function closeSamples(focus) {
+        if (menu.hidden) return;
+        menu.hidden = true;
+        menuBtn.setAttribute('aria-expanded', 'false');
+        if (focus) menuBtn.focus();
+    }
+    menuBtn.onclick = () => {
+        const open = menu.hidden;
+        menu.hidden = !open;
+        menuBtn.setAttribute('aria-expanded', String(open));
+        if (open) menu.firstElementChild.focus();
+    };
+    document.addEventListener('pointerdown', e => { if (!menu.contains(e.target) && e.target !== menuBtn) closeSamples(); });
+    menu.addEventListener('keydown', e => {
+        const items = [...menu.children], i = items.indexOf(document.activeElement);
+        if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); closeSamples(true); }
+        else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+            e.preventDefault();
+            items[(i + (e.key === 'ArrowDown' ? 1 : items.length - 1)) % items.length].focus();
+        }
+    });
     $('scene-play').onclick = () => togglePlay();
     $('scene-scrub').oninput = e => {
         if (!videoLoaded || usingWebcam) return;

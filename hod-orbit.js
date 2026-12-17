@@ -320,7 +320,7 @@
     btn.title = 'Use a photo from your orbit as a still';
     btn.setAttribute('aria-haspopup', 'true'); btn.setAttribute('aria-expanded', 'false'); btn.setAttribute('aria-controls', 'orbit-photos');
     const demo = $('scene-demo');
-    if (demo) demo.after(btn); else row.append(btn);
+    if (demo) (demo.closest('.sc-samples') || demo).after(btn); else row.append(btn);
     const box = document.createElement('div');
     box.id = 'orbit-photos'; box.hidden = true; box.setAttribute('role', 'dialog'); box.setAttribute('aria-label', 'Photos from your orbit');
     box.innerHTML = '<div class="orbit-songs-head"><span>Photos from your orbit</span><button type="button" id="orbit-photos-close" aria-label="Close">×</button></div>'

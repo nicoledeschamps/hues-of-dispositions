@@ -5190,7 +5190,7 @@
     </style>
     <link rel="stylesheet" href="hod-menu.css?v=20261214-studio">
     <link rel="stylesheet" href="hod-studio.css?v=20261214-studio">
-    <link rel="stylesheet" href="hod-scenes.css?v=20261217-ink">
+    <link rel="stylesheet" href="hod-scenes.css?v=20261217-samples">
     <link rel="stylesheet" href="hod-points.css?v=20261214-studio">
     <link rel="stylesheet" href="hod-workspace.css?v=20261217-sync">
     <!-- Mobile debug console (eruda) — triple-tap Saturn icon to toggle -->
@@ -5394,7 +5394,10 @@
             <div class="sc-tools" id="studio-video-source">
                 <label for="videoUpload" tabindex="0" role="button"><svg width="14" height="14" viewBox="0 0 16 16" stroke="currentColor" fill="none" stroke-width="1.4" aria-hidden="true"><path d="M8 2v12M2 8h12"/></svg>Video</label>
                 <button id="scene-camera">Camera</button>
-                <button id="scene-demo" title="Replace the video and use the demo soundtrack">Demo</button>
+                <div class="sc-samples">
+                    <button id="scene-demo" title="Replace the video with a sample" aria-haspopup="menu" aria-expanded="false" aria-controls="scene-samples">Samples</button>
+                    <div id="scene-samples" role="menu" aria-label="Sample videos" hidden></div>
+                </div>
             </div>
             <div class="sc-tools" id="studio-sound-source">
                 <label for="audioUpload" tabindex="0" role="button">Add song</label>
@@ -7326,7 +7329,7 @@
 <script src="hod-patch-model.js?v=20261214-studio"></script>
 <script src="hod-patch-engine.js?v=20261214-studio"></script>
 <script src="hod-patch-ui.js?v=20261214-studio"></script>
-<script src="hod-orbit.js?v=20261214-studio"></script>
+<script src="hod-orbit.js?v=20261217-samples"></script>
 <script src="hod-flash.js?v=20261214-studio"></script>
 <script src="hod-export.js?v=20261214-studio"></script>
 <script src="hod-piece.js?v=20261216-seq4c"></script>
@@ -7334,7 +7337,7 @@
 <script src="hod-patch-preview.js?v=20261214-studio"></script>
 <script src="hod-point-player.js?v=20261214-studio"></script>
 <script src="hod-points.js?v=20261216-layers"></script>
-<script src="hod-scenes.js?v=20261217-ink"></script>
+<script src="hod-scenes.js?v=20261217-samples"></script>
 <script src="hod-looks.js?v=20261214-studio"></script>
 <script src="hod-frame.js?v=20261214-studio"></script>
 <script src="hod-strip.js?v=20261217-fade"></script>
