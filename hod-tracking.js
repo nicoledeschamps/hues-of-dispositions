@@ -10,7 +10,7 @@ let _trackingSource = null, _trackingMode = 0, _trackingTime = -1;
 let _trackingSeek = 0;
 function noteTrackingSeek() { _trackingSeek++; }
 let _seenSeek = 0;
-const FACE_MIN_DETECT_MS = 90; // MediaPipe cost is separate from the marker draw rate.
+const FACE_MIN_DETECT_MS = 250; // at most 4 face reads a second: each costs ~45 ms on the main thread (Nicole, 2026-12-17)
 const FACE_DETECT_MAX_SIDE = 640; // longest side of the face detection copy; the face model shrinks its input far below this
 let _faceLastDetectMs = -Infinity;
 
