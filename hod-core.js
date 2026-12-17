@@ -432,6 +432,9 @@ let freezeRate = 15;
 let _freezeCounter = 0;
 
 let videoX, videoY, videoW, videoH;
+// The stage frame. It equals the video rectangle, except in a sequence of clips, where
+// it keeps the first clip's shape and each clip fits inside it with bars.
+let frameX = 0, frameY = 0, frameW = 0, frameH = 0;
 let currentVideoUrl = null;
 
 // ── COORDINATE HELPERS ──
@@ -2109,13 +2112,21 @@ function draw() {
         }
 
         // Fit video into available space (base size before zoom)
+        const _frameRatio = window.HODSequence?.many ? HODSequence.frameRatio : 0;
+        const _outerRatio = _frameRatio || videoRatio;
         let baseW, baseH;
-        if ((dispW / dispH) > videoRatio) {
+        if ((dispW / dispH) > _outerRatio) {
             baseH = dispH;
-            baseW = baseH * videoRatio;
+            baseW = baseH * _outerRatio;
         } else {
             baseW = dispW;
-            baseH = baseW / videoRatio;
+            baseH = baseW / _outerRatio;
+        }
+        const frameBaseW = baseW, frameBaseH = baseH;
+        // A clip of another shape sits inside the frame, centred, with bars.
+        if (_frameRatio && Math.abs(_frameRatio - videoRatio) > 0.001) {
+            if (videoRatio > _frameRatio) baseH = baseW / videoRatio;
+            else baseW = baseH * videoRatio;
         }
 
         // ── Ken Burns: animate zoom and pan cinematically
@@ -2169,7 +2180,16 @@ function draw() {
         videoH = baseH * vidZoom;
         videoX = (dispW - videoW) / 2 + vidPanX;
         videoY = (dispH - videoH) / 2 + vidPanY;
+        frameW = frameBaseW * vidZoom;
+        frameH = frameBaseH * vidZoom;
+        frameX = (dispW - frameW) / 2 + vidPanX;
+        frameY = (dispH - frameH) / 2 + vidPanY;
 
+        // Bars around a sequence clip of another shape: clear them, or the last
+        // clip's picture would stay there.
+        if (frameW - videoW > 0.5 || frameH - videoH > 0.5) {
+            push(); noStroke(); fill(0); rect(frameX, frameY, frameW, frameH); pop();
+        }
         // Mirror only front-facing webcam (not external/rear cameras)
         if (usingWebcam && _currentFacingMode === 'user') {
             push();
@@ -2594,28 +2614,30 @@ function draw() {
         let srcVidW = videoEl ? (videoEl.videoWidth || videoEl.width) : rw;
         let srcVidH = videoEl ? (videoEl.videoHeight || videoEl.height) : rh;
 
-        // Calculate visible video region on the p5 canvas
-        let visLeft = Math.max(0, videoX);
-        let visTop = Math.max(0, videoY);
-        let visRight = Math.min(width, videoX + videoW);
-        let visBottom = Math.min(height, videoY + videoH);
-
-        // Normalize to [0,1] within the full video extent
-        let normLeft = (visLeft - videoX) / videoW;
-        let normTop = (visTop - videoY) / videoH;
-        let normRight = (visRight - videoX) / videoW;
-        let normBottom = (visBottom - videoY) / videoH;
+        // Calculate the visible stage region on the p5 canvas: the frame, which is the
+        // video rectangle except when a sequence clip of another shape sits inside it.
+        let visLeft = Math.max(0, frameX);
+        let visTop = Math.max(0, frameY);
+        let visRight = Math.min(width, frameX + frameW);
+        let visBottom = Math.min(height, frameY + frameH);
 
         // 1. Sharp base: crop source video at NATIVE resolution
         //    When zoomed, this crops to exactly what's visible — no blur from upscaling
         if (videoEl && videoEl.elt) {
-            let cropSx = normLeft * srcVidW;
-            let cropSy = normTop * srcVidH;
-            let cropSw = (normRight - normLeft) * srcVidW;
-            let cropSh = (normBottom - normTop) * srcVidH;
-            recordingCtx.drawImage(videoEl.elt,
-                cropSx, cropSy, cropSw, cropSh,
-                0, 0, rw, rh);
+            // The part of the video inside the visible frame, in canvas pixels.
+            let inL = Math.max(visLeft, videoX), inT = Math.max(visTop, videoY);
+            let inR = Math.min(visRight, videoX + videoW), inB = Math.min(visBottom, videoY + videoH);
+            let toX = rw / (visRight - visLeft), toY = rh / (visBottom - visTop);
+            if (inL > visLeft || inT > visTop || inR < visRight || inB < visBottom) {
+                recordingCtx.fillStyle = '#000';
+                recordingCtx.fillRect(0, 0, rw, rh);
+            }
+            if (inR > inL && inB > inT) {
+                recordingCtx.drawImage(videoEl.elt,
+                    (inL - videoX) / videoW * srcVidW, (inT - videoY) / videoH * srcVidH,
+                    (inR - inL) / videoW * srcVidW, (inB - inT) / videoH * srcVidH,
+                    (inL - visLeft) * toX, (inT - visTop) * toY, (inR - inL) * toX, (inB - inT) * toY);
+            }
         }
 
         // 2. Overlay p5 canvas (effects + blobs) — visible region only
@@ -5654,10 +5676,12 @@ function _plainTakeSink() {
 function beginRecording(exportSet, mimeType, file, extraNote) {
     // Use original video resolution for recording (sharp output)
     let pd = pixelDensity();
-    let srcW = videoEl ? (videoEl.videoWidth || videoEl.width) : 0;
-    let srcH = videoEl ? (videoEl.videoHeight || videoEl.height) : 0;
-    let dispW = Math.round(videoW * pd);
-    let dispH = Math.round(videoH * pd);
+    // A sequence records at its frame: the first clip's size.
+    let frame = window.HODSequence?.many ? HODSequence.frameSize : null;
+    let srcW = frame ? frame.w : videoEl ? (videoEl.videoWidth || videoEl.width) : 0;
+    let srcH = frame ? frame.h : videoEl ? (videoEl.videoHeight || videoEl.height) : 0;
+    let dispW = Math.round(frameW * pd);
+    let dispH = Math.round(frameH * pd);
     // Size from Render Settings: the video's own size, or 720p / 1080p / 4K on its short side
     let baseW = srcW > 0 ? srcW : dispW;
     let baseH = srcH > 0 ? srcH : dispH;

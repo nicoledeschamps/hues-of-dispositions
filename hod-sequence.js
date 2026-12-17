@@ -202,6 +202,9 @@ window.HODSequence = (function () {
     return {
         begin, reset, append, canAppend, time, seek, layout, move, remove, order, setOrder,
         get many() { return many(); },
+        // The first clip's shape is the shape of the whole sequence.
+        get frameRatio() { const e = clips[0]?.el.elt; return e && e.videoWidth ? e.videoWidth / e.videoHeight : 0; },
+        get frameSize() { const e = clips[0]?.el.elt; return e && e.videoWidth ? { w: e.videoWidth, h: e.videoHeight } : null; },
         get clips() { return clips.map(c => ({ id: c.id, name: c.name, url: c.url, start: c.start, duration: c.duration })); },
         get index() { return index; }
     };

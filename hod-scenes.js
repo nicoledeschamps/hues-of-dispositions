@@ -426,9 +426,10 @@
         if (el.hidden || !videoLoaded || !videoEl?.elt || !videoW || !videoH) return;
         const source = videoEl.elt;
         if (source.readyState < 2) return;
-        const sx = Math.max(0, videoX), sy = Math.max(0, videoY);
-        const sw = Math.min(videoX + videoW, frame.width) - sx;
-        const sh = Math.min(videoY + videoH, frame.height) - sy;
+        // The stage frame: in a sequence it keeps the first clip's shape at every cut.
+        const sx = Math.max(0, frameX), sy = Math.max(0, frameY);
+        const sw = Math.min(frameX + frameW, frame.width) - sx;
+        const sh = Math.min(frameY + frameH, frame.height) - sy;
         if (sw <= 0 || sh <= 0) return;
         const w = Math.round(sw), h = Math.round(sh);
         if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; }
@@ -437,6 +438,8 @@
         if (!comparing && !inspecting) ctx.drawImage(frame, sx, sy, sw, sh, 0, 0, w, h);
         else {
             ctx.save();
+            ctx.fillStyle = '#000';   // bars around a clip of another shape
+            ctx.fillRect(0, 0, w, h);
             if (mirror) { ctx.translate(w, 0); ctx.scale(-1, 1); }
             ctx.drawImage(source, mirror ? sx + sw - videoX - videoW : videoX - sx, videoY - sy, videoW, videoH);
             ctx.restore();
@@ -491,6 +494,7 @@
         if (u < 0 || u >= 1 || t < 0 || t >= 1) return;
         const vx = (sx + u * sw - videoX) / videoW;
         const vy = (sy + t * sh - videoY) / videoH;
+        if (vx < 0 || vx >= 1 || vy < 0 || vy >= 1) return;   // a bar, not the picture
         const pixel = document.createElement('canvas');
         pixel.width = pixel.height = 1;
         const c = pixel.getContext('2d');
