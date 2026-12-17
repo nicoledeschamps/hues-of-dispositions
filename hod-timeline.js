@@ -810,23 +810,33 @@ function renderTimelineWaveform() {
 let _sublaneCache = {};      // { effectName: { canvas, ctx, muteBtn, playhead } }
 let _sublaneRegionDrag = null;
 
+// Sync rows show only for effects in use (on, or placed on the timeline). Sync settings are
+// remembered between visits, so without this every effect ever synced kept a row, and the rows
+// pushed the Video row out of sight.
+function _syncLanesInUse() {
+    if (typeof fxAudioSync === 'undefined') return [];
+    let placed = new Set(timelineSegments.map(s => s.effect).filter(Boolean));
+    return Object.entries(fxAudioSync)
+        .filter(([name, cfg]) => cfg.enabled && (activeEffects.has(name) || placed.has(name)))
+        .map(([name]) => name);
+}
+let _syncLaneKey = '';
+
 function renderAudioSyncSublanes() {
     let container = document.getElementById('tl-audio-sublanes');
     if (!container) return;
 
-    // Gather enabled effects
-    let enabled = [];
-    if (typeof fxAudioSync !== 'undefined') {
-        for (let [name, cfg] of Object.entries(fxAudioSync)) {
-            if (cfg.enabled) enabled.push(name);
-        }
-    }
+    let enabled = _syncLanesInUse();
+    _syncLaneKey = enabled.join(',');
+    // The timeline grows by the rows' height (at most 100px, then they scroll).
+    let tl = document.getElementById('timeline-container');
+    if (tl) tl.style.setProperty('--tl-sync-h', enabled.length ? Math.min(100, enabled.length * 21 + 6) + 'px' : '0px');
 
     if (enabled.length === 0) {
         container.classList.add('hidden');
-        return;
+    } else {
+        container.classList.remove('hidden');
     }
-    container.classList.remove('hidden');
 
     // Build/update sub-lane DOM elements
     let existing = container.querySelectorAll('.tl-audio-sublane');
@@ -1140,6 +1150,8 @@ function _setupSublaneRegionDrag(effectName, canvas) {
 // Update sub-lane playheads (called from updateTimelinePlayhead)
 function updateSublanePlayheads() {
     if (typeof fxAudioSync === 'undefined') return;
+    // Effects turn on and off from many places; rebuild the rows when the set in use changes.
+    if (_syncLanesInUse().join(',') !== _syncLaneKey) renderAudioSyncSublanes();
     let vr = getVisibleTimeRange();
     for (let name of Object.keys(_sublaneCache)) {
         _updateSublanePlayhead(name, vr);

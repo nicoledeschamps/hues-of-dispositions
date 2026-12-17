@@ -95,7 +95,8 @@ body #top-bar {
 /* The tray takes room from the display, never from the render target. */
 #hod-scenes #timeline-container {
     position: relative; inset: auto; margin: 12px 0 0; width: 100%; min-width: 0;
-    height: clamp(204px, 24dvh, 275px); min-height: 204px; max-height: min(48dvh, 510px);
+    height: calc(clamp(204px, 24dvh, 275px) + var(--tl-sync-h, 0px)); min-height: calc(204px + var(--tl-sync-h, 0px));
+    max-height: min(48dvh, 510px);
     background: #101115; border: 1px solid #303137; border-radius: 9px; box-sizing: border-box;
     padding: 10px 14px; gap: 5px; backdrop-filter: none; z-index: 2;
 }
@@ -139,7 +140,10 @@ body #top-bar {
 #timeline-container .tl-sync-row { background: transparent; padding: 2px; }
 #timeline-container #tl-resize-handle { top: -4px; height: 9px; }
 #timeline-container #tl-resize-handle:after { content:''; position: absolute; left: calc(50% - 20px); top: 3px; height: 2px; width: 40px; background: #46454e; }
-#timeline-container #timeline-track { position: relative; margin-left: var(--tl-rail); overflow: visible; min-height: 0; }
+/* The Video, Audio and first Effects rows never shrink away; sync rows below scroll instead. */
+#timeline-container #timeline-track { position: relative; margin-left: var(--tl-rail); overflow: visible;
+    min-height: calc(var(--tl-ruler-height, 22px) + var(--tl-clip-y) + 30px); }
+#timeline-container .tl-audio-sublanes { flex-shrink: 1; min-height: 0; }
 #timeline-container #tl-ruler { background: transparent; }
 #timeline-container .tl-legend {
     position: absolute; left: calc(-1 * var(--tl-rail)); top: var(--tl-ruler-height,22px); width: var(--tl-rail);
