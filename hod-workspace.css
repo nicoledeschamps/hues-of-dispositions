@@ -517,3 +517,12 @@ body #top-bar {
 #timeline-container .tl-clip-remove { right: 3px; width: 18px; padding: 0; text-align: center; cursor: pointer; }
 #timeline-container .tl-clip :is(.tl-clip-chip, .tl-clip-remove):hover { background: #2c1d24; color: #fff; }
 #timeline-container .tl-clip :is(.tl-clip-chip, .tl-clip-remove):focus-visible { outline: 2px solid #fab5ca; outline-offset: 1px; }
+#timeline-container .tl-clip-trim {
+    position: absolute; top: 0; bottom: 0; width: 7px; pointer-events: auto; cursor: ew-resize; touch-action: none;
+}
+#timeline-container .tl-clip-trim-in { left: -1px; border-left: 3px solid #f3c2d2; border-radius: 4px 0 0 4px; }
+#timeline-container .tl-clip-trim-out { right: -1px; border-right: 3px solid #f3c2d2; border-radius: 0 4px 4px 0; }
+#timeline-container .tl-clip-trim:hover, #timeline-container .tl-clip.trimming .tl-clip-trim { border-color: #fff; }
+#timeline-container .tl-clip.trimming { border-color: #fff; }
+#timeline-container .tl-clip .tl-clip-chip { left: 9px; max-width: calc(100% - 38px); }
+#timeline-container .tl-clip .tl-clip-remove { right: 9px; }

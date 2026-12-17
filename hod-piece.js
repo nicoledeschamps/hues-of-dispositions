@@ -21,7 +21,11 @@
     let start = 0, region = null, recording = false, dragFrom = null;
     const fmt = s => (Math.round(s * 10) / 10).toString().replace(/\.0$/, '');
     function ready() { return typeof videoLoaded !== 'undefined' && videoLoaded && videoDuration > 0 && videoEl && videoEl.elt; }
-    function length() { return pieceSeconds(videoEl.elt.videoWidth || 1280, videoEl.elt.videoHeight || 720, videoDuration); }
+    // A sequence records at its frame, the first clip's size.
+    function length() {
+        const f = root.HODSequence?.many && root.HODSequence.frameSize;
+        return pieceSeconds(f ? f.w : videoEl.elt.videoWidth || 1280, f ? f.h : videoEl.elt.videoHeight || 720, videoDuration);
+    }
     function container() { return (typeof ui !== 'undefined' && (ui.tlTrackInner || ui.tlTrack)) || null; }
 
     function build(host) {

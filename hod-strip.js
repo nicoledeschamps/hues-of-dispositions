@@ -50,7 +50,7 @@ window.HODStrip = (function () {
         const local = url => url && /^(blob:|data:video\/)/.test(url) ? url : '';
         if (window.HODSequence?.many) return HODSequence.clips.map(c => ({ ...c, url: local(c.url) }));
         const url = local(video.currentSrc || video.src);
-        return url ? [{ id: 0, name: '', url, start: 0, duration: videoDuration }] : [];
+        return url ? [{ id: 0, name: '', url, start: 0, duration: videoDuration, in: 0 }] : [];
     }
 
     function paint() {
@@ -60,7 +60,7 @@ window.HODStrip = (function () {
         const dpr = Math.min(2, window.devicePixelRatio || 1);
         const w = Math.round(film.clientWidth * dpr), h = Math.round(film.clientHeight * dpr);
         const start = vr.start + (tlRulerMode === 'audio' ? audioOffset : 0);
-        const ready = clips.map(c => (reels.get(c.url)?.frames.length || 0) + ':' + c.start + ':' + c.duration).join(',');
+        const ready = clips.map(c => (reels.get(c.url)?.frames.length || 0) + ':' + c.start + ':' + c.duration + ':' + c.in).join(',');
         const next = [w, h, start, vr.duration, ready].join('|');
         if (!h || key === next) return;
         key = next;
@@ -74,7 +74,7 @@ window.HODStrip = (function () {
             const clip = clips.find(c => time >= c.start && time < c.start + c.duration);
             const reel = clip && reels.get(clip.url);
             if (!reel || !reel.frames.length) continue;
-            const k = Math.floor((time - clip.start) / reel.duration * samples);
+            const k = Math.floor((clip.in + time - clip.start) / reel.duration * samples);
             if (k >= reel.frames.length) continue;
             const x = Math.round(i * w / n);
             ctx.drawImage(reel.frames[Math.max(0, k)], x, 0, Math.round((i + 1) * w / n) - x - 1, h);
@@ -148,13 +148,14 @@ window.HODStrip = (function () {
 
     function renderClips(clips) {
         const shift = tlRulerMode === 'audio' ? -audioOffset : 0;
+        if (lane.dataset.trimming) return;   // a handle is being dragged; its block updates itself
         const next = clips.map(c => [c.id, c.start, c.duration].join(':')).join(',') + '|' +
             [getVisibleTimeRange().start, getVisibleTimeRange().duration, shift].join(':');
         if (next === clipKey) return;
         clipKey = next;
         const focused = document.activeElement?.closest?.('.tl-clip')?.dataset.id;
         lane.replaceChildren();
-        if (clips.length < 2) return;
+        if (!window.HODSequence?.many) return;
         clips.forEach((c, i) => {
             const block = document.createElement('div');
             block.className = 'tl-clip';
@@ -164,7 +165,7 @@ window.HODStrip = (function () {
             const chip = document.createElement('button');
             chip.className = 'tl-clip-chip';
             chip.type = 'button';
-            chip.title = 'Drag to reorder. Arrow keys move it, Delete removes it.';
+            chip.title = 'Drag to reorder. Arrow keys move it, Alt+arrows trim its end, Alt+Shift+arrows its start, Delete removes it.';
             chip.setAttribute('aria-label', 'Clip ' + (i + 1) + ' of ' + clips.length + ', ' + c.name + ', ' + clock(c.duration));
             chip.textContent = (i + 1) + '  ' + c.name.replace(/\.[^.]+$/, '') + '  ' + clock(c.duration);
             const remove = document.createElement('button');
@@ -174,7 +175,16 @@ window.HODStrip = (function () {
             remove.setAttribute('aria-label', 'Remove clip ' + (i + 1) + ', ' + c.name);
             remove.onclick = () => { tlSaveState(); HODSequence.remove(i); };
             chip.onkeydown = e => {
-                const to = e.key === 'ArrowLeft' ? i - 1 : e.key === 'ArrowRight' ? i + 1 : null;
+                const dir = e.key === 'ArrowLeft' ? -1 : e.key === 'ArrowRight' ? 1 : 0;
+                if (dir && e.altKey) {
+                    e.preventDefault(); e.stopPropagation();
+                    tlSaveState();
+                    if (e.shiftKey) HODSequence.trim(i, c.in + dir * 0.1, c.out);
+                    else HODSequence.trim(i, c.in, c.out + dir * 0.1);
+                    lane.querySelector('[data-id="' + c.id + '"] .tl-clip-chip')?.focus();
+                    return;
+                }
+                const to = dir ? i + dir : null;
                 if (to !== null && to >= 0 && to < clips.length) {
                     e.preventDefault(); e.stopPropagation();
                     tlSaveState(); HODSequence.move(i, to);
@@ -185,7 +195,14 @@ window.HODStrip = (function () {
                 }
             };
             chip.onpointerdown = e => drag(e, block, i, clips);
-            block.append(chip, remove);
+            const ends = ['in', 'out'].map(side => {
+                const grip = document.createElement('div');
+                grip.className = 'tl-clip-trim tl-clip-trim-' + side;
+                grip.title = side === 'in' ? 'Drag to trim the start' : 'Drag to trim the end';
+                grip.onpointerdown = e => trimDrag(e, block, i, c, side);
+                return grip;
+            });
+            block.append(...ends, chip, remove);
             lane.append(block);
         });
         if (focused) lane.querySelector('[data-id="' + focused + '"] .tl-clip-chip')?.focus();
@@ -217,6 +234,40 @@ window.HODStrip = (function () {
             if (to !== from) { tlSaveState(); HODSequence.move(from, to); }
         };
         chip.onpointerup = chip.onpointercancel = done;
+    }
+
+    // Drag a block's edge to trim that clip. The frame at the edge shows on the stage.
+    function trimDrag(e, block, i, c, side) {
+        if (e.button) return;
+        e.preventDefault(); e.stopPropagation();
+        const grip = e.currentTarget, x0 = e.clientX, rect = lane.getBoundingClientRect();
+        const vr = getVisibleTimeRange(), perPx = vr.duration / rect.width;
+        const left0 = parseFloat(block.style.left), width0 = parseFloat(block.style.width);
+        let saved = false;
+        grip.setPointerCapture(e.pointerId);
+        lane.dataset.trimming = '1';
+        block.classList.add('trimming');
+        grip.onpointermove = ev => {
+            const dt = (ev.clientX - x0) * perPx;
+            if (!saved && Math.abs(ev.clientX - x0) > 1) { tlSaveState(); saved = true; }
+            if (!saved) return;
+            if (side === 'in') HODSequence.trim(i, c.in + dt, c.out);
+            else HODSequence.trim(i, c.in, c.out + dt);
+            const now = HODSequence.clips[i];
+            // The block keeps its start; only its edge moves while dragging.
+            const pct = (now.duration - c.duration) / vr.duration * 100;
+            block.style.width = (width0 + pct) + '%';
+            block.style.left = left0 + '%';
+            seekSeq(side === 'in' ? now.start : now.start + now.duration - 0.04);
+        };
+        const done = () => {
+            grip.onpointermove = grip.onpointerup = grip.onpointercancel = null;
+            delete lane.dataset.trimming;
+            block.classList.remove('trimming');
+            clipKey = '';
+            refresh();
+        };
+        grip.onpointerup = grip.onpointercancel = done;
     }
 
     function refresh() {

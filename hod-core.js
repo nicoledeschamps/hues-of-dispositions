@@ -2100,6 +2100,7 @@ function draw() {
     }
 
     if (videoLoaded && videoEl) {
+        window.HODSequence?.tick();   // a trimmed clip hands over at its out point
         if (videoEl.width === 0) return;
 
         let videoRatio = videoEl.width / videoEl.height;

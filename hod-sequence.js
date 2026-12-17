@@ -4,11 +4,17 @@
 // that is playing; videoEl always points at that clip.
 window.HODSequence = (function () {
     'use strict';
-    let clips = [];          // { id, el, url, name, duration, start }
+    let clips = [];          // { id, el, url, name, duration, start, in, out } (out 0 = to the end)
     let removed = [];        // taken out of the sequence but kept, so undo can bring them back
     let index = 0, nextId = 1;
 
-    const many = () => clips.length > 1;
+    // A clip plays from its in point to its out point (both in its own seconds).
+    const inOf = c => c.in || 0;
+    const outOf = c => c.out || c.duration || 0;
+    const len = c => Math.max(0, outOf(c) - inOf(c));
+    const trimmed = c => !!c && (inOf(c) > 0.001 || (!!c.out && c.out < (c.duration || 0) - 0.001));
+    // Sequence mode: several clips, or one clip trimmed (it then loops between its points).
+    const many = () => clips.length > 1 || trimmed(clips[0]);
     const loops = () => loopMode === 'loop' || loopMode === 'through';
     const current = () => clips[index];
     const timelineOpen = () => !document.getElementById('timeline-container')?.classList.contains('hidden');
@@ -16,17 +22,18 @@ window.HODSequence = (function () {
     // Starts, total length and native looping follow the clip list.
     function layout() {
         let t = 0;
-        for (const c of clips) { c.start = t; t += c.duration || 0; }
+        for (const c of clips) { c.start = t; t += len(c); }
         if (many()) {
             videoDuration = t;
             // One clip loops by itself. In a sequence the last clip hands back to the first.
             for (const c of clips) c.el.elt.loop = false;
         } else if (clips[0]) {
-            if (clips[0].duration) videoDuration = clips[0].duration;
+            if (clips[0].duration) videoDuration = len(clips[0]);
             clips[0].el.elt.loop = loops();
         }
         if (typeof renderTimelineSegments === 'function') renderTimelineSegments();
         if (typeof refreshTimeline === 'function') refreshTimeline();
+        if (typeof rebuildSequenceSound === 'function') rebuildSequenceSound();
     }
 
     function watch(clip) {
@@ -128,14 +135,15 @@ window.HODSequence = (function () {
             resetShaderHistory();
         } else {
             videoEl.elt.currentTime = local;
+            if (keepPlaying && videoEl.elt.paused) videoEl.elt.play().catch(() => {});
         }
     }
 
     function ended(clip) {
         if (!many() || clip.el !== videoEl) return;
         const i = clips.indexOf(clip);
-        if (i < clips.length - 1) return go(i + 1, 0, true);
-        if (loops()) return go(0, 0, true);
+        if (i < clips.length - 1) return go(i + 1, inOf(clips[i + 1]), true);
+        if (loops()) return go(0, inOf(clips[0]), true);
         // Play once: stop on the last frame, as a single clip does.
         videoPlaying = false;
         if (typeof syncPlayIcon === 'function') syncPlayIcon(false);
@@ -147,7 +155,8 @@ window.HODSequence = (function () {
         layout();
         const i = clips.indexOf(playing);
         if (i >= 0) { index = i; return; }
-        go(Math.min(at, clips.length - 1), 0);
+        const next = Math.min(at, clips.length - 1);
+        go(next, inOf(clips[next]));
         playing.el.elt.pause();
     }
 
@@ -160,7 +169,7 @@ window.HODSequence = (function () {
     }
 
     function remove(i) {
-        if (!many() || !clips[i]) return;
+        if (clips.length < 2 || !clips[i]) return;
         const playing = current(), at = index;
         const [c] = clips.splice(i, 1);
         c.el.elt.pause();
@@ -168,13 +177,42 @@ window.HODSequence = (function () {
         settle(playing, at);
     }
 
-    // Undo and redo hand back a list of clip ids.
-    const order = () => clips.map(c => c.id);
-    function setOrder(ids) {
-        if (!Array.isArray(ids) || ids.join() === order().join()) return;
+    // Trim clip i to play from `a` to `b` of its own seconds. Keeps at least 0.3 s.
+    function trim(i, a, b) {
+        const c = clips[i];
+        if (!c || !c.duration) return;
+        const MIN = 0.3;
+        const ms = v => Math.round(v * 1000) / 1000;
+        a = ms(Math.max(0, Math.min(a, c.duration - MIN)));
+        b = ms(Math.min(c.duration, Math.max(b, a + MIN)));
+        c.in = a < 0.001 ? 0 : a;
+        c.out = b > c.duration - 0.001 ? 0 : b;
+        layout();
+        if (c === current()) {
+            const local = videoEl.elt.currentTime;
+            if (local < inOf(c) || local > outOf(c)) videoEl.elt.currentTime = Math.min(Math.max(local, inOf(c)), outOf(c) - 0.001);
+        }
+    }
+
+    // Called every frame: native 'ended' only fires at a file's real end, not at an out point.
+    function tick() {
+        const c = current();
+        if (!many() || !c || !videoEl || c.el !== videoEl || videoEl.elt.paused) return;
+        if (videoEl.elt.currentTime >= outOf(c) - 0.02) ended(c);
+    }
+
+    // Undo and redo hand back each clip's id with its trim: [id, in, out].
+    const order = () => clips.map(c => [c.id, c.in || 0, c.out || 0]);
+    function setOrder(list) {
+        if (!Array.isArray(list) || JSON.stringify(list) === JSON.stringify(order())) return;
+        const entries = list.map(e => Array.isArray(e) ? e : [e, 0, 0]);   // older snapshots: ids only
         const all = [...clips, ...removed];
-        const next = ids.map(id => all.find(c => c.id === id)).filter(Boolean);
+        const next = entries.map(([id]) => all.find(c => c.id === id)).filter(Boolean);
         if (!next.length) return;
+        for (const [id, a, b] of entries) {
+            const c = all.find(x => x.id === id);
+            if (c) { c.in = a || 0; c.out = b || 0; }
+        }
         const playing = current(), at = index;
         clips = next;
         removed = all.filter(c => !next.includes(c));
@@ -184,28 +222,30 @@ window.HODSequence = (function () {
 
     function time() {
         if (!many() || !current()) return videoEl ? videoEl.time() : 0;
-        return current().start + videoEl.elt.currentTime;
+        const c = current();
+        return c.start + Math.max(0, Math.min(len(c), videoEl.elt.currentTime - inOf(c)));
     }
 
     function seek(t) {
         if (!many()) { if (videoEl) videoEl.time(t); return; }
-        let i = clips.findIndex(c => c.duration && t < c.start + c.duration);
+        let i = clips.findIndex(c => len(c) && t < c.start + len(c));
         if (i < 0) {
             // Past the end: the last frame of the last clip that has a length.
             i = clips.length - 1;
-            while (i > 0 && !clips[i].duration) i--;
+            while (i > 0 && !len(clips[i])) i--;
         }
         const c = clips[i];
-        go(i, Math.max(0, Math.min(t - c.start, Math.max(0, (c.duration || 0) - 0.001))));
+        go(i, inOf(c) + Math.max(0, Math.min(t - c.start, Math.max(0, len(c) - 0.001))));
     }
 
     return {
-        begin, reset, append, canAppend, time, seek, layout, move, remove, order, setOrder,
+        begin, reset, append, canAppend, time, seek, layout, move, remove, order, setOrder, trim, tick,
         get many() { return many(); },
         // The first clip's shape is the shape of the whole sequence.
         get frameRatio() { const e = clips[0]?.el.elt; return e && e.videoWidth ? e.videoWidth / e.videoHeight : 0; },
         get frameSize() { const e = clips[0]?.el.elt; return e && e.videoWidth ? { w: e.videoWidth, h: e.videoHeight } : null; },
-        get clips() { return clips.map(c => ({ id: c.id, name: c.name, url: c.url, start: c.start, duration: c.duration })); },
+        get clips() { return clips.map(c => ({ id: c.id, name: c.name, url: c.url, start: c.start, duration: len(c),
+            in: inOf(c), out: outOf(c), full: c.duration || 0 })); },
         get index() { return index; }
     };
 })();

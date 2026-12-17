@@ -546,6 +546,89 @@ function renderTimelineRuler() {
 
 let _tlAnalysisToken = 0; // guards against stale async decodes overwriting a newer file's analysis
 
+// Waveform (20 ms windows, each band normalized) and bass beats of one decoded sound.
+function _analyzeSoundBuffer(buffer) {
+    let sr = buffer.sampleRate;
+    let raw = buffer.getChannelData(0);
+    if (buffer.numberOfChannels > 1) {
+        let ch2 = buffer.getChannelData(1);
+        let mono = new Float32Array(raw.length);
+        for (let i = 0; i < raw.length; i++) mono[i] = (raw[i] + ch2[i]) * 0.5;
+        raw = mono;
+    }
+
+    let winSize = Math.floor(sr * 0.02); // 20ms windows
+    let numWins = Math.floor(raw.length / winSize);
+
+    // Low-pass filter for bass (~200Hz cutoff)
+    let alpha1 = (1.0 / sr) / ((1.0 / (200 * 2 * Math.PI)) + (1.0 / sr));
+    let bassF = new Float32Array(raw.length);
+    bassF[0] = raw[0] * alpha1;
+    for (let i = 1; i < raw.length; i++) bassF[i] = bassF[i-1] + alpha1 * (raw[i] - bassF[i-1]);
+
+    // Low-pass at 4000Hz (everything below = bass+mid)
+    let alpha2 = (1.0 / sr) / ((1.0 / (4000 * 2 * Math.PI)) + (1.0 / sr));
+    let midLowF = new Float32Array(raw.length);
+    midLowF[0] = raw[0] * alpha2;
+    for (let i = 1; i < raw.length; i++) midLowF[i] = midLowF[i-1] + alpha2 * (raw[i] - midLowF[i-1]);
+
+    // Compute RMS per window for each band
+    const tlWaveform = [];
+    for (let w = 0; w < numWins; w++) {
+        let s = w * winSize, e = s + winSize;
+        let fullR = 0, bassR = 0, midR = 0, highR = 0;
+        for (let i = s; i < e; i++) {
+            fullR += raw[i] * raw[i];
+            bassR += bassF[i] * bassF[i];
+            let mid = midLowF[i] - bassF[i];
+            midR += mid * mid;
+            let high = raw[i] - midLowF[i];
+            highR += high * high;
+        }
+        tlWaveform.push({
+            time: (s + winSize / 2) / sr,
+            full: Math.sqrt(fullR / winSize),
+            bass: Math.sqrt(bassR / winSize),
+            mid: Math.sqrt(midR / winSize),
+            high: Math.sqrt(highR / winSize)
+        });
+    }
+
+    // Normalize each band to 0-1
+    let mx = { full: 0, bass: 0, mid: 0, high: 0 };
+    for (let w of tlWaveform) {
+        mx.full = Math.max(mx.full, w.full);
+        mx.bass = Math.max(mx.bass, w.bass);
+        mx.mid = Math.max(mx.mid, w.mid);
+        mx.high = Math.max(mx.high, w.high);
+    }
+    for (let w of tlWaveform) {
+        w.full = mx.full > 0 ? w.full / mx.full : 0;
+        w.bass = mx.bass > 0 ? w.bass / mx.bass : 0;
+        w.mid = mx.mid > 0 ? w.mid / mx.mid : 0;
+        w.high = mx.high > 0 ? w.high / mx.high : 0;
+    }
+
+    // Beat detection — peaks in bass energy
+    const tlBeats = [];
+    let bw = Math.floor(0.3 / 0.02); // 300ms lookback
+    for (let i = bw; i < tlWaveform.length - 2; i++) {
+        let avg = 0;
+        for (let j = i - bw; j < i; j++) avg += tlWaveform[j].bass;
+        avg /= bw;
+        if (tlWaveform[i].bass > avg * 1.5 && tlWaveform[i].bass > 0.15) {
+            let isPeak = true;
+            for (let j = Math.max(0, i - 4); j <= Math.min(tlWaveform.length - 1, i + 4); j++) {
+                if (j !== i && tlWaveform[j].bass > tlWaveform[i].bass) { isPeak = false; break; }
+            }
+            if (isPeak && (tlBeats.length === 0 || tlWaveform[i].time - tlBeats[tlBeats.length - 1] > 0.18)) {
+                tlBeats.push(tlWaveform[i].time);
+            }
+        }
+    }
+    return { wave: tlWaveform, beats: tlBeats };
+}
+
 // opts.fromVideo: the video's own sound, read only to draw the waveform and beats.
 // It leaves audioDuration (file-audio playback sync) and the audio name alone.
 function analyzeAudioForTimeline(file, opts = {}) {
@@ -563,84 +646,7 @@ function analyzeAudioForTimeline(file, opts = {}) {
         initAudioContext();
         audioContext.decodeAudioData(e.target.result.slice(0), function(buffer) {
             if (analysisToken !== _tlAnalysisToken) return; // stale decode — discard
-            let sr = buffer.sampleRate;
-            let raw = buffer.getChannelData(0);
-            if (buffer.numberOfChannels > 1) {
-                let ch2 = buffer.getChannelData(1);
-                let mono = new Float32Array(raw.length);
-                for (let i = 0; i < raw.length; i++) mono[i] = (raw[i] + ch2[i]) * 0.5;
-                raw = mono;
-            }
-
-            let winSize = Math.floor(sr * 0.02); // 20ms windows
-            let numWins = Math.floor(raw.length / winSize);
-
-            // Low-pass filter for bass (~200Hz cutoff)
-            let alpha1 = (1.0 / sr) / ((1.0 / (200 * 2 * Math.PI)) + (1.0 / sr));
-            let bassF = new Float32Array(raw.length);
-            bassF[0] = raw[0] * alpha1;
-            for (let i = 1; i < raw.length; i++) bassF[i] = bassF[i-1] + alpha1 * (raw[i] - bassF[i-1]);
-
-            // Low-pass at 4000Hz (everything below = bass+mid)
-            let alpha2 = (1.0 / sr) / ((1.0 / (4000 * 2 * Math.PI)) + (1.0 / sr));
-            let midLowF = new Float32Array(raw.length);
-            midLowF[0] = raw[0] * alpha2;
-            for (let i = 1; i < raw.length; i++) midLowF[i] = midLowF[i-1] + alpha2 * (raw[i] - midLowF[i-1]);
-
-            // Compute RMS per window for each band
-            tlWaveform = [];
-            for (let w = 0; w < numWins; w++) {
-                let s = w * winSize, e = s + winSize;
-                let fullR = 0, bassR = 0, midR = 0, highR = 0;
-                for (let i = s; i < e; i++) {
-                    fullR += raw[i] * raw[i];
-                    bassR += bassF[i] * bassF[i];
-                    let mid = midLowF[i] - bassF[i];
-                    midR += mid * mid;
-                    let high = raw[i] - midLowF[i];
-                    highR += high * high;
-                }
-                tlWaveform.push({
-                    time: (s + winSize / 2) / sr,
-                    full: Math.sqrt(fullR / winSize),
-                    bass: Math.sqrt(bassR / winSize),
-                    mid: Math.sqrt(midR / winSize),
-                    high: Math.sqrt(highR / winSize)
-                });
-            }
-
-            // Normalize each band to 0-1
-            let mx = { full: 0, bass: 0, mid: 0, high: 0 };
-            for (let w of tlWaveform) {
-                mx.full = Math.max(mx.full, w.full);
-                mx.bass = Math.max(mx.bass, w.bass);
-                mx.mid = Math.max(mx.mid, w.mid);
-                mx.high = Math.max(mx.high, w.high);
-            }
-            for (let w of tlWaveform) {
-                w.full = mx.full > 0 ? w.full / mx.full : 0;
-                w.bass = mx.bass > 0 ? w.bass / mx.bass : 0;
-                w.mid = mx.mid > 0 ? w.mid / mx.mid : 0;
-                w.high = mx.high > 0 ? w.high / mx.high : 0;
-            }
-
-            // Beat detection — peaks in bass energy
-            tlBeats = [];
-            let bw = Math.floor(0.3 / 0.02); // 300ms lookback
-            for (let i = bw; i < tlWaveform.length - 2; i++) {
-                let avg = 0;
-                for (let j = i - bw; j < i; j++) avg += tlWaveform[j].bass;
-                avg /= bw;
-                if (tlWaveform[i].bass > avg * 1.5 && tlWaveform[i].bass > 0.15) {
-                    let isPeak = true;
-                    for (let j = Math.max(0, i - 4); j <= Math.min(tlWaveform.length - 1, i + 4); j++) {
-                        if (j !== i && tlWaveform[j].bass > tlWaveform[i].bass) { isPeak = false; break; }
-                    }
-                    if (isPeak && (tlBeats.length === 0 || tlWaveform[i].time - tlBeats[tlBeats.length - 1] > 0.18)) {
-                        tlBeats.push(tlWaveform[i].time);
-                    }
-                }
-            }
+            ({ wave: tlWaveform, beats: tlBeats } = _analyzeSoundBuffer(buffer));
 
             if (!opts.fromVideo) audioDuration = buffer.duration;
             refreshTimeline();
@@ -652,6 +658,51 @@ function analyzeAudioForTimeline(file, opts = {}) {
         })?.catch?.(() => { /* already handled by the error callback above */ });
     };
     reader.readAsArrayBuffer(file);
+}
+
+// Each clip's own sound, read once per file. Very large files are skipped, as for one video.
+const _clipSound = new Map();   // url -> Promise<{ wave, beats } | null>
+function _soundOf(url) {
+    if (!_clipSound.has(url)) {
+        _clipSound.set(url, fetch(url).then(r => r.blob()).then(blob => {
+            if (blob.size >= 300 * 1024 * 1024) return null;
+            return blob.arrayBuffer().then(buf => new Promise(done => {
+                initAudioContext();
+                audioContext.decodeAudioData(buf, b => done(_analyzeSoundBuffer(b)), () => done(null))?.catch?.(() => {});
+            }));
+        }).catch(() => null));
+    }
+    return _clipSound.get(url);
+}
+
+// In a sequence with no song loaded, the Audio row shows each clip's own sound
+// where it plays, cut to its trim. A silent clip is a flat stretch.
+let _seqSoundShown = false;
+async function rebuildSequenceSound() {
+    if (window._audioFileName || !window.HODSequence) return;
+    const clips = HODSequence.clips;
+    if (!HODSequence.many && !_seqSoundShown) return;   // one plain video: handleFile drew its sound
+    const token = ++_tlAnalysisToken;
+    const sounds = await Promise.all(clips.map(c => _soundOf(c.url)));
+    if (token !== _tlAnalysisToken || window._audioFileName) return;
+    const STEP = 0.02, wave = [], beats = [];
+    clips.forEach((c, i) => {
+        const sound = sounds[i];
+        const end = c.start + c.duration;
+        if (sound) {
+            for (const w of sound.wave) {
+                if (w.time >= c.in && w.time < c.out) wave.push({ ...w, time: c.start + w.time - c.in });
+            }
+            for (const b of sound.beats) if (b >= c.in && b < c.out) beats.push(c.start + b - c.in);
+        } else {
+            for (let t = c.start + STEP / 2; t < end; t += STEP) wave.push({ time: t, full: 0, bass: 0, mid: 0, high: 0 });
+        }
+    });
+    _seqSoundShown = HODSequence.many;
+    tlWaveform = wave.some(w => w.full > 0) ? wave : [];
+    tlBeats = beats;
+    _overviewCanvasDrawn = false;
+    refreshTimeline();
 }
 
 function renderTimelineWaveform() {
