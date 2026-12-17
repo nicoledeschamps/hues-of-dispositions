@@ -163,6 +163,42 @@ function _tlSnapshot() {
     return JSON.stringify({ segs: timelineSegments, offset: audioOffset, videos: window.HODSequence?.order() });
 }
 
+// Effects follow the video clip they sit on. Each segment remembers its clip and
+// where on that clip it starts (its own seconds); when clips move, get trimmed or
+// are taken out, the segment is put back at that spot. `before`/`after` are
+// [{ id, start, in, len }] for each clip. A segment the user has moved since the
+// last reflow (its times no longer match the ones written) is re-anchored first.
+function rippleSegments(before, after) {
+    if (!before.length || !after.length || !timelineSegments.length) return;
+    if (JSON.stringify(before) === JSON.stringify(after)) return;
+    const total = after.reduce((t, c) => t + c.len, 0);
+    const last = before.length - 1;
+    const owner = t => before.find((c, k) => c.len > 0 && t >= c.start - 1e-6 &&
+        (t < c.start + c.len || (k === last && t <= c.start + c.len + 1e-6)));
+    const MIN = 0.05;
+    const kept = [];
+    for (const seg of timelineSegments) {
+        let a = seg._clip;
+        if (!a || a.at !== seg.startTime || a.end !== seg.endTime) {
+            const c = owner(seg.startTime);
+            if (!c) { kept.push(seg); continue; }
+            a = { id: c.id, local: seg.startTime - c.start + c.in, dur: seg.endTime - seg.startTime };
+        }
+        const c = after.find(x => x.id === a.id);
+        if (!c) { selectedSegments.delete(seg.id); continue; }   // its clip was taken out; undo brings both back
+        let s = c.start + Math.min(Math.max(a.local - c.in, 0), c.len);
+        let e = Math.min(s + a.dur, total);
+        if (e - s < MIN) { s = Math.max(0, Math.min(s, total - MIN)); e = Math.min(total, s + MIN); }
+        seg.startTime = s;
+        seg.endTime = e;
+        seg._clip = { id: a.id, local: a.local, dur: a.dur, at: s, end: e };
+        kept.push(seg);
+    }
+    timelineSegments = kept;
+    syncSelectedSegment();
+    assignLanes();
+}
+
 function tlSaveState() {
     tlUndoStack.push(_tlSnapshot());
     if (tlUndoStack.length > TL_UNDO_MAX) tlUndoStack.shift();
@@ -172,8 +208,9 @@ function tlSaveState() {
 function _tlRestoreSnapshot(json) {
     let snap = JSON.parse(json);
     let segs = Array.isArray(snap) ? snap : snap.segs; // older snapshots were the bare clip list
-    timelineSegments = segs;
+    // Clips first: reordering them moves the effects now on screen, which the snapshot then replaces.
     if (!Array.isArray(snap) && snap.videos) window.HODSequence?.setOrder(snap.videos);
+    timelineSegments = segs;
     let maxId = 0;
     for (let s of timelineSegments) if (s.id > maxId) maxId = s.id;
     nextSegId = Math.max(nextSegId, maxId + 1); // Never decrease — prevents ID collisions with redo stack

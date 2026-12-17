@@ -7,6 +7,7 @@ window.HODSequence = (function () {
     let clips = [];          // { id, el, url, name, duration, start, in, out } (out 0 = to the end)
     let removed = [];        // taken out of the sequence but kept, so undo can bring them back
     let index = 0, nextId = 1;
+    let shape = [];          // each clip's place at the last layout, so effects can follow their clip
 
     // A clip plays from its in point to its out point (both in its own seconds).
     const inOf = c => c.in || 0;
@@ -23,6 +24,9 @@ window.HODSequence = (function () {
     function layout() {
         let t = 0;
         for (const c of clips) { c.start = t; t += len(c); }
+        const now = clips.map(c => ({ id: c.id, start: c.start, in: inOf(c), len: len(c) }));
+        if (typeof rippleSegments === 'function') rippleSegments(shape, now);
+        shape = now;
         if (many()) {
             videoDuration = t;
             // One clip loops by itself. In a sequence the last clip hands back to the first.
@@ -50,6 +54,7 @@ window.HODSequence = (function () {
     function begin(el, name) {
         clips = [{ id: nextId++, el, url: currentVideoUrl, name, duration: el.elt.duration || 0, start: 0 }];
         removed = [];
+        shape = [];
         index = 0;
         watch(clips[0]);
     }
@@ -76,6 +81,7 @@ window.HODSequence = (function () {
         }
         clips = [];
         removed = [];
+        shape = [];
         index = 0;
     }
 
