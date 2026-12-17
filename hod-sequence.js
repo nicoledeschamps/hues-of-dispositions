@@ -9,6 +9,20 @@ window.HODSequence = (function () {
     let index = 0, nextId = 1;
     let shape = [];          // each clip's place at the last layout, so effects can follow their clip
 
+    // Crossfade: at a cut during playback the outgoing clip keeps playing underneath and
+    // dissolves away over FADE seconds of the incoming clip. Off unless the person turns it on.
+    const FADE = 0.5;
+    const FADE_KEY = 'hod-clip-fade';
+    let fadeOn = (() => { try { return localStorage.getItem(FADE_KEY) === 'on'; } catch (_) { return false; } })();
+    let fading = null;       // { el, muted } the clip dissolving away
+    function endFade() {
+        if (!fading) return;
+        const f = fading;
+        fading = null;
+        f.el.elt.pause();
+        f.el.elt.muted = f.muted;
+    }
+
     // A clip plays from its in point to its out point (both in its own seconds).
     const inOf = c => c.in || 0;
     const outOf = c => c.out || c.duration || 0;
@@ -79,6 +93,7 @@ window.HODSequence = (function () {
             currentVideoUrl = playing.url;
             if (old && clips.some(c => c.url === old)) URL.revokeObjectURL(old);
         }
+        endFade();
         clips = [];
         removed = [];
         shape = [];
@@ -122,9 +137,17 @@ window.HODSequence = (function () {
         const next = clips[i];
         if (!next) return;
         const prev = videoEl;
+        // A seek, or coming back to the clip that is fading, ends the fade.
+        if (fading && (!keepPlaying || fading.el === next.el)) endFade();
         if (next.el !== prev) {
             const playing = keepPlaying || videoPlaying || !prev.elt.paused;
-            prev.elt.pause();
+            if (fadeOn && keepPlaying && playing) {
+                endFade();
+                fading = { el: prev, muted: prev.elt.muted };
+                prev.elt.muted = true;
+            } else {
+                prev.elt.pause();
+            }
             videoEl = next.el;
             index = i;
             if (typeof ui !== 'undefined' && ui.fileName) { ui.fileName.innerText = next.name; ui.fileName.title = next.name; }
@@ -158,6 +181,7 @@ window.HODSequence = (function () {
     // After the list changes, keep the clip that was playing; if it was taken out,
     // continue with the clip that now sits in its place.
     function settle(playing, at) {
+        endFade();
         layout();
         const i = clips.indexOf(playing);
         if (i >= 0) { index = i; return; }
@@ -226,6 +250,25 @@ window.HODSequence = (function () {
         settle(playing, at);
     }
 
+    // The fading clip and how much of it still shows, for draw(); null when nothing fades.
+    // The fade follows the incoming clip's own time, so it pauses with playback.
+    function fadeLayer() {
+        if (!fading) return null;
+        const c = current();
+        const k = c && c.el === videoEl ? (videoEl.elt.currentTime - inOf(c)) / FADE : 1;
+        if (!(k < 1)) { endFade(); return null; }
+        const el = fading.el.elt;
+        if (videoEl.elt.paused && !el.paused) el.pause();
+        else if (!videoEl.elt.paused && el.paused && !el.ended) el.play().catch(() => {});
+        return { el, alpha: Math.min(1, 1 - k) };
+    }
+
+    function setFade(on) {
+        fadeOn = !!on;
+        if (!fadeOn) endFade();
+        try { localStorage.setItem(FADE_KEY, fadeOn ? 'on' : 'off'); } catch (_) {}
+    }
+
     function time() {
         if (!many() || !current()) return videoEl ? videoEl.time() : 0;
         const c = current();
@@ -245,7 +288,8 @@ window.HODSequence = (function () {
     }
 
     return {
-        begin, reset, append, canAppend, time, seek, layout, move, remove, order, setOrder, trim, tick,
+        begin, reset, append, canAppend, time, seek, layout, move, remove, order, setOrder, trim, tick, fadeLayer, setFade,
+        get fade() { return fadeOn; },
         get many() { return many(); },
         // The first clip's shape is the shape of the whole sequence.
         get frameRatio() { const e = clips[0]?.el.elt; return e && e.videoWidth ? e.videoWidth / e.videoHeight : 0; },

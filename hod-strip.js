@@ -302,6 +302,7 @@ window.HODStrip = (function () {
             state.hidden = false;
             state.textContent = 'Reading frames…';
         }
+        $('tl-fade').hidden = !(window.HODSequence && HODSequence.clips.length > 1);
         pump();
         paint();
         renderClips(clips);
@@ -347,6 +348,12 @@ window.HODStrip = (function () {
             close();
             settings.focus();
         }, true);
+        const fadeBtn = $('tl-fade');
+        fadeBtn.setAttribute('aria-pressed', String(!!window.HODSequence?.fade));
+        fadeBtn.onclick = () => {
+            HODSequence.setFade(!HODSequence.fade);
+            fadeBtn.setAttribute('aria-pressed', String(HODSequence.fade));
+        };
         $('tl-range').onclick = () => {
             const active = tray.classList.toggle('trimming');
             $('tl-range').setAttribute('aria-pressed', String(active));

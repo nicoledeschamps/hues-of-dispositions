@@ -2085,6 +2085,20 @@ function updateZoomUI() {
     if (zs) zs.value = zoomSmooth ? zoomTargetLevel : vidZoom;
 }
 
+// Crossfade between sequence clips: the outgoing clip, fitted into the frame, over the incoming one.
+function drawClipFade() {
+    const fade = window.HODSequence?.fadeLayer();
+    if (!fade || !fade.el.videoWidth) return;
+    const r = fade.el.videoWidth / fade.el.videoHeight;
+    let w = frameW, h = frameW / r;
+    if (h > frameH) { h = frameH; w = frameH * r; }
+    const ctx = drawingContext;
+    ctx.save();
+    ctx.globalAlpha = fade.alpha;
+    ctx.drawImage(fade.el, frameX + (frameW - w) / 2, frameY + (frameH - h) / 2, w, h);
+    ctx.restore();
+}
+
 function draw() {
     _updateStudioRest();
     background(0);
@@ -2200,6 +2214,7 @@ function draw() {
             pop();
         } else {
             image(videoEl, videoX, videoY, videoW, videoH);
+            drawClipFade();
         }
 
         // MASK AI segmentation overlay — brief flash on selection
