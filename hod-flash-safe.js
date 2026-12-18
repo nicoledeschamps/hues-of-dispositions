@@ -1,9 +1,10 @@
 // Flash-safe mode: on by default. Every finished frame passes through here before the screen, a
-// recording or the projector sees it. The picture is split into nine areas. When an area flickers
-// (its brightness, or saturated red, swings one way by 10% and back again within a third of a
-// second: a flash under WCAG 2.3.1), the frame is blended with the one before it: the area may move
-// at most 0.3 per second for the next second, so between two quick reversals the picture can't
-// swing 10% again: a strobe becomes a gentle wobble. Changes under 10% are never a flash (WCAG).
+// recording or the projector sees it. The picture is split into nine areas. A flash is a pair of
+// opposing changes of 10% or more in brightness or saturated red (WCAG 2.3.1). WCAG allows up to
+// three flashes in any one second, so beat pulses at normal tempos (about two a second) pass at full
+// strength. When an area flashes more than three times within a second, the frame is blended with
+// the one before it: the area may move at most 0.3 per second for the next second, so a strobe
+// becomes a gentle wobble. Changes under 10% are never a flash (WCAG).
 // A single cut (one jump, not followed by a quick jump back) is not a flash and shows at once:
 // fading every cut froze the old picture over the new one for most of a second, which read as lag.
 // Ordinary movement and slow light changes pass straight through too: holding them back left a
@@ -20,7 +21,9 @@
     const FLASH_ALPHA_MAX = 40;  // the beat FLASH overlay, out of 255 (was up to 160)
     const KEY = 'hod-flash-safe';
     const FLASH_STEP = 0.1;       // WCAG: a flash is a pair of opposing changes of 10% or more
-    const QUICK_MS = 333;         // opposing changes closer than this are flicker (3 a second)
+    const QUICK_MS = 333;         // beats closer than this are merged (beatGap): at most 3 a second
+    const FLASH_WINDOW_MS = 1000; // WCAG: no more than three flashes in any one second
+    const MAX_FLASHES = 3;
     const FLICKER_HOLD_MS = 1000; // once an area flickers, keep the limit on for a second
     const FLICKER_RATE = 0.3;     // while flickering: 0.3/s x 333 ms = under a 10% swing between reversals
     const CATCH_UP = 0.02;        // keep fading until the picture is this close to the real one
@@ -60,27 +63,32 @@
     }
 
     // Per-area flicker memory for one channel: the furthest value reached in the current direction,
-    // that direction (+1 up, -1 down, 0 not yet moved) and when the last 10% change completed.
+    // that direction (+1 up, -1 down, 0 not yet moved) and when each recent 10% change completed.
     function makeTracker(n = COLS * ROWS) {
-        return { ext: new Float32Array(n).fill(NaN), dir: new Int8Array(n), lastT: new Float64Array(n).fill(-Infinity) };
+        return { ext: new Float32Array(n).fill(NaN), dir: new Int8Array(n), times: Array.from({ length: n }, () => []) };
     }
 
-    // Feeds one frame's values (from the source, before any limiting). Returns true when an area
-    // reversed by FLASH_STEP within QUICK_MS of its previous change: that is flicker.
+    // Feeds one frame's values (from the source, before any limiting). Returns true when an area made
+    // more than MAX_FLASHES flashes (pairs of opposing 10% changes) within the last second.
     function trackFlicker(tr, values, t) {
         let quick = false;
         for (let k = 0; k < values.length; k++) {
             const v = values[k];
             if (Number.isNaN(tr.ext[k])) { tr.ext[k] = v; continue; }
             const d = tr.dir[k];
+            let changed = false;
             if (d === 0) {
-                if (Math.abs(v - tr.ext[k]) >= FLASH_STEP) { tr.dir[k] = v > tr.ext[k] ? 1 : -1; tr.lastT[k] = t; tr.ext[k] = v; }
+                if (Math.abs(v - tr.ext[k]) >= FLASH_STEP) { tr.dir[k] = v > tr.ext[k] ? 1 : -1; tr.ext[k] = v; changed = true; }
             } else if ((d > 0 && v >= tr.ext[k]) || (d < 0 && v <= tr.ext[k])) {
                 tr.ext[k] = v; // still going the same way: remember how far
             } else if (Math.abs(tr.ext[k] - v) >= FLASH_STEP) {
-                if (t - tr.lastT[k] < QUICK_MS) quick = true;
-                tr.dir[k] = -d; tr.lastT[k] = t; tr.ext[k] = v;
+                tr.dir[k] = -d; tr.ext[k] = v; changed = true;
             }
+            const times = tr.times[k];
+            if (changed) times.push(t);
+            while (times.length && t - times[0] > FLASH_WINDOW_MS) times.shift();
+            // Two opposing changes make one flash.
+            if (Math.floor(times.length / 2) > MAX_FLASHES) quick = true;
         }
         return quick;
     }
@@ -192,7 +200,7 @@
     const api = {
         RATE, BEAT_GAP_MS, RESEED_MAX, FLASH_ALPHA_MAX,
         regionStats, holdAmount, blend, makeTracker, trackFlicker, makeState, step,
-        FLASH_STEP, QUICK_MS, FLICKER_HOLD_MS, FLICKER_RATE,
+        FLASH_STEP, QUICK_MS, FLASH_WINDOW_MS, MAX_FLASHES, FLICKER_HOLD_MS, FLICKER_RATE,
         apply, reset, setOn,
         get on() { return on; }, state,
         beatGap: (ms) => (on ? Math.max(ms, BEAT_GAP_MS) : ms),

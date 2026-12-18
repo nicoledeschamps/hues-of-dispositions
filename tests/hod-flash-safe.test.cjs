@@ -63,23 +63,43 @@ test('a slow fade to white passes untouched', () => {
   assert.ok(run(frames).every(o => o.hold === 0));
 });
 
-test('an 8 Hz white/black strobe stays under a 10% swing with the whole limiter', () => {
-  const frames = []; for (let f = 0; f < 240; f++) frames.push(one(Math.floor(f / 4) % 2 ? 1 : 0));
-  const out = run(frames);
-  assert.ok(flashes(out.map(o => o.luma)) <= 0.5);   // the first jump only
+// WCAG flashes on screen: pairs of opposing 10% changes. A change counts when the picture moved 10% or
+// more within 300 ms (a slow fade is not a flash). Returns the most flashes seen in any one second.
+function maxFlashesPerSecond(values) {
+  const times = []; let last = 0, most = 0;
+  values.forEach((v, f) => {
+    let dir = 0;
+    for (let k = 1; k <= 18 && f - k >= 0; k++) { const d = v - values[f - k]; if (Math.abs(d) >= 0.1) { dir = Math.sign(d); break; } }
+    const t = f * 1000 / 60;
+    if (dir && dir !== last) { times.push(t); last = dir; }
+    while (times.length && t - times[0] > 1000) times.shift();
+    most = Math.max(most, Math.floor(times.length / 2));
+  });
+  return most;
+}
+const strobe = (hz, lo, hi, n = 600) => { const half = 60 / hz / 2, frames = []; for (let f = 0; f < n; f++) frames.push(one(Math.floor(f / half) % 2 ? hi : lo)); return frames; };
+
+test('an 8 Hz white/black strobe never shows more than 3 flashes a second, then settles', () => {
+  const out = run(strobe(8, 0, 1, 240));
+  assert.ok(maxFlashesPerSecond(out.map(o => o.luma)) <= 3);
+  assert.ok(swing(out, 180) < 0.1, `swing ${swing(out, 180)}`);   // the last second wobbles under 10%
 });
 
-test('a small 8 Hz strobe (15%) is softened from its first jump back', () => {
-  const frames = []; for (let f = 0; f < 240; f++) frames.push(one(0.4 + (Math.floor(f / 4) % 2 ? 0.15 : 0)));
-  const out = run(frames);
-  assert.ok(out[8].hold > 0, 'the quick jump back got through');
-  assert.ok(swing(out, 60) < 0.1, `swing ${swing(out, 60)}`);
-});
-
-test('a 3 Hz strobe (opposite changes 167 ms apart) is caught', () => {
-  const frames = []; for (let f = 0; f < 240; f++) frames.push(one(Math.floor(f / 10) % 2 ? 0.8 : 0.2));
-  const out = run(frames);
+test('a small 8 Hz strobe (15%) is softened once it passes 3 flashes a second', () => {
+  const out = run(strobe(8, 0.4, 0.55, 240));
+  assert.ok(maxFlashesPerSecond(out.map(o => o.luma)) <= 3);
   assert.ok(swing(out, 120) < 0.1, `swing ${swing(out, 120)}`);
+});
+
+test('a 3 Hz strobe is within WCAG (3 flashes a second) and passes untouched', () => {
+  const out = run(strobe(3, 0.2, 0.8, 240));
+  assert.ok(out.every(o => o.hold === 0));
+});
+
+test('beat pulses at 2 a second pass at full strength', () => {
+  // a box swells for 150 ms on each beat at 120 bpm, lighting its area by 30%
+  const frames = []; for (let f = 0; f < 600; f++) frames.push(one(f % 30 < 9 ? 0.7 : 0.4));
+  assert.ok(run(frames).every(o => o.hold === 0));
 });
 
 test('a saturated red flicker is caught', () => {
@@ -96,10 +116,9 @@ test('a single cut shows at once (one jump is not a flash)', () => {
   assert.ok(Math.abs(out[10].luma - 0.8) < 1e-6);
 });
 
-test('a cut and a quick cut back: the jump back is held', () => {
+test('a cut and a quick cut back is one flash, which WCAG allows', () => {
   const frames = []; for (let f = 0; f < 60; f++) frames.push(one(f >= 10 && f < 16 ? 0.9 : 0.1)); // 100 ms
-  const out = run(frames);
-  assert.ok(out[16].hold > 0.9 && out[16].luma > 0.8, 'jump back got through');
+  assert.ok(run(frames).every(o => o.hold === 0));
 });
 
 test('after flicker stops the limit lets go without a jump', () => {
@@ -107,26 +126,20 @@ test('after flicker stops the limit lets go without a jump', () => {
   for (let f = 0; f < 60; f++) frames.push(one(Math.floor(f / 4) % 2 ? 0.7 : 0.4)); // 1 s of flicker
   for (let f = 0; f < 240; f++) frames.push(one(0.4));                             // then still
   const out = run(frames);
-  // Frame 4 is the first jump, shown as it is; from there on nothing jumps.
-  for (let f = 5; f < out.length; f++) assert.ok(Math.abs(out[f].luma - out[f - 1].luma) <= 0.6 / 60 + 1e-6 || out[f].hold === 0 && Math.abs(out[f].luma - out[f - 1].luma) < 0.021, `jump at ${f}`);
+  const f0 = out.findIndex(o => o.hold > 0);
+  assert.ok(f0 > 0, 'flicker was never limited');
+  for (let f = f0 + 1; f < out.length; f++) assert.ok(Math.abs(out[f].luma - out[f - 1].luma) <= 0.6 / 60 + 1e-6 || out[f].hold === 0 && Math.abs(out[f].luma - out[f - 1].luma) < 0.021, `jump at ${f}`);
   assert.ok(Math.abs(out.at(-1).luma - 0.4) < 1e-6, 'never caught up');
 });
 
-// WCAG flashes on screen: changes of 10% or more that reverse direction. A slow one-way drift is not a flash.
-function flashes(values) {
-  const tr = S.makeTracker(1); let changes = 0;
-  values.forEach((v, f) => { const before = tr.dir[0]; S.trackFlicker(tr, [v], f * 1000 / 60); if (tr.dir[0] !== before) changes++; });
-  return Math.max(0, changes - 1) / 2; // the first 10% move only sets a direction; each pair after it is a flash
-}
-
 for (const hz of [2, 2.5, 3, 4, 6, 10, 15, 20, 30]) {
   for (const amp of [0.12, 0.2, 0.5, 1]) {
-    test(`a ${hz} Hz strobe of ${amp * 100}% reaches the screen as its first jump only`, () => {
-      const half = 60 / hz / 2, frames = [];
-      for (let f = 0; f < 600; f++) frames.push(one(0.5 - amp / 2 + (Math.floor(f / half) % 2 ? amp : 0)));
-      const out = run(frames).map(o => o.luma);
-      // Only the strobe's first jump may reach the screen (a single change, half a flash); nothing after it.
-      assert.ok(flashes(out) <= 0.5, `${flashes(out)} flashes in 10 s (source has ${flashes(frames.map(x => x.luma[0]))})`);
+    test(`a ${hz} Hz strobe of ${amp * 100}% never shows more than 3 flashes in a second`, () => {
+      const frames = strobe(hz, 0.5 - amp / 2, 0.5 + amp / 2);
+      const out = run(frames);
+      assert.ok(maxFlashesPerSecond(out.map(o => o.luma)) <= 3, `${maxFlashesPerSecond(out.map(o => o.luma))} flashes in a second`);
+      if (hz <= 3) assert.ok(out.every(o => o.hold === 0), 'a strobe within WCAG was held');
+      else assert.ok(swing(out, out.length - 60) < 0.1, `still swinging ${swing(out, out.length - 60)}`);
     });
   }
 }
