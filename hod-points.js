@@ -79,18 +79,28 @@
         resync = true;
         loading = false;
     }
-    async function useClip(clip) {
+    // Sample clips for inside the boxes (Pexels clips, free to use and edit).
+    const INSET_SAMPLES = [
+        { name: 'Sample reel', file: '' },
+        { name: 'Fog over trees', file: 'hues-fog.mp4' },
+        { name: 'Rain at night', file: 'hues-rain.mp4' },
+        { name: 'Neon in the rain', file: 'hues-neon.mp4' },
+        { name: 'Dark ocean', file: 'hues-ocean.mp4' },
+        { name: 'Smoke', file: 'hues-smoke.mp4' },
+        { name: 'Orchid blooming', file: 'hues-bloom.mp4' }
+    ];
+    async function useClip(clip, pick) {
         release();
         const id = token;
-        put($('pt-name'), clip ? clip.name : 'Sample reel');
+        put($('pt-name'), clip ? clip.name : pick ? pick.name : 'Sample reel');
         describe('Loading second video…');
         activeB = true;
         loading = true;
         try {
             // Some static hosts ignore Range requests. Decode the bundled
             // file locally so a seek never restarts the second picture at 0.
-            if (!clip && !window.HODInsetURL) {
-                const response = await fetch('hues-inset.mp4');
+            if (!clip && (pick?.file || !window.HODInsetURL)) {
+                const response = await fetch(pick?.file || 'hues-inset.mp4');
                 if (!response.ok) throw new Error('No sample');
                 clip = new Blob([await response.blob()], { type: 'video/mp4' });
             }
@@ -205,7 +215,7 @@
     });
     feed.addEventListener('error', () => {
         if (!stream && feed.getAttribute('src') && feed.error) {
-            describe('Could not play this clip. Try MP4 or Sample.', true);
+            describe('Could not play this clip. Try an MP4 or one of the Samples.', true);
             player.feed = player.original = null;
         }
     });
@@ -218,7 +228,37 @@
         useClip(clip);
     });
     camera.onclick = useCamera;
-    $('pt-sample').onclick = sample;
+    // Samples menu: pick which sample plays inside the boxes.
+    const insetMenu = $('pt-samples'), insetBtn = $('pt-sample');
+    function closeInset(focus) {
+        if (insetMenu.hidden) return;
+        insetMenu.hidden = true;
+        insetBtn.setAttribute('aria-expanded', 'false');
+        if (focus) insetBtn.focus();
+    }
+    for (const s of INSET_SAMPLES) {
+        const item = document.createElement('button');
+        item.type = 'button';
+        item.setAttribute('role', 'menuitem');
+        item.textContent = s.name;
+        item.onclick = () => { closeInset(); if (wanted()) useClip(null, s.file ? s : null); };
+        insetMenu.append(item);
+    }
+    insetBtn.onclick = () => {
+        const open = insetMenu.hidden;
+        insetMenu.hidden = !open;
+        insetBtn.setAttribute('aria-expanded', String(open));
+        if (open) insetMenu.firstElementChild.focus();
+    };
+    document.addEventListener('pointerdown', e => { if (!insetMenu.contains(e.target) && e.target !== insetBtn) closeInset(); });
+    insetMenu.addEventListener('keydown', e => {
+        const items = [...insetMenu.children], i = items.indexOf(document.activeElement);
+        if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); closeInset(true); }
+        else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+            e.preventDefault();
+            items[(i + (e.key === 'ArrowDown' ? 1 : items.length - 1)) % items.length].focus();
+        }
+    });
     $('pt-stop').onclick = sample;
     $('scene-camera').addEventListener('click', () => {
         if (stream || pending) sample();

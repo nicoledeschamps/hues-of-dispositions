@@ -5191,7 +5191,7 @@
     <link rel="stylesheet" href="hod-menu.css?v=20261214-studio">
     <link rel="stylesheet" href="hod-studio.css?v=20261214-studio">
     <link rel="stylesheet" href="hod-scenes.css?v=20261217-samples">
-    <link rel="stylesheet" href="hod-points.css?v=20261217-size">
+    <link rel="stylesheet" href="hod-points.css?v=20261217-inset">
     <link rel="stylesheet" href="hod-workspace.css?v=20261217-sync">
     <!-- Mobile debug console (eruda) — triple-tap Saturn icon to toggle -->
     <script>
@@ -5703,7 +5703,10 @@
                     <input id="pt-file" type="file" accept="video/*" hidden>
                     <label for="pt-file" tabindex="0" role="button">Choose clip</label>
                     <button id="pt-camera" aria-pressed="false" title="Use a live camera inside the boxes">Camera</button>
-                    <button id="pt-sample" title="Remove the second clip and return to the sample">Sample</button>
+                    <div class="pt-samples-wrap">
+                        <button id="pt-sample" title="Choose a sample to play inside the boxes" aria-haspopup="menu" aria-expanded="false" aria-controls="pt-samples">Samples</button>
+                        <div id="pt-samples" role="menu" aria-label="Samples inside the boxes" hidden></div>
+                    </div>
                 </div>
                 <button id="pt-to-hands" type="button" title="Share this second video with Hand Tracking">
                     <svg aria-hidden="true" width="17" height="17" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.75"><path d="M3 4v12h8M9 4h8v12"/></svg>
@@ -7337,7 +7340,7 @@
 <script src="hod-patch-layout.js?v=20261214-studio"></script>
 <script src="hod-patch-preview.js?v=20261214-studio"></script>
 <script src="hod-point-player.js?v=20261217-size"></script>
-<script src="hod-points.js?v=20261217-size"></script>
+<script src="hod-points.js?v=20261217-inset"></script>
 <script src="hod-scenes.js?v=20261217-samples"></script>
 <script src="hod-looks.js?v=20261214-studio"></script>
 <script src="hod-frame.js?v=20261214-studio"></script>
