@@ -268,7 +268,18 @@
 
     const tagButton = $('viz-buttons').querySelector('[data-value="8"]');
     const tagKeys = ['brand', 'name', 'material', 'size', 'price'];
-    const tag = { size: 18, background: false };
+    // color: the text color of every box label and tag; '' keeps each label's own color.
+    const tag = { size: 18, background: false, color: '' };
+    const LABEL_KEY = 'hod-label-color';
+    function labelColor(hex) {
+        tag.color = /^#[0-9a-f]{6}$/i.test(hex || '') ? hex.toLowerCase() : '';
+        $('bt-label-color').value = tag.color || '#ffffff';
+        $('bt-label-reset').hidden = !tag.color;
+        try { tag.color ? localStorage.setItem(LABEL_KEY, tag.color) : localStorage.removeItem(LABEL_KEY); } catch (_) {}
+    }
+    $('bt-label-color').oninput = e => labelColor(e.target.value);
+    $('bt-label-reset').onclick = () => labelColor('');
+    try { labelColor(localStorage.getItem(LABEL_KEY)); } catch (_) { labelColor(''); }
     function tagSize(value) {
         const n = Number(value);
         if (!Number.isFinite(n)) return;
@@ -699,7 +710,7 @@
         try {
             for (const mode of [16,17]) if (activeVizModes.has(mode)) {
                 HODPointPlayer.frameBox(ctx, box, {
-                    ink: trackBoxColor, border: 'off', labels: mode === 16 ? 'position' : 'id'
+                    ink: trackBoxColor, text: tag.color, border: 'off', labels: mode === 16 ? 'position' : 'id'
                 }, unit);
             }
         } finally { ctx.restore(); }

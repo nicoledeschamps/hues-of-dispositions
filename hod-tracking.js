@@ -1599,7 +1599,7 @@ function drawBlobTag(ctx, info, settings, x, y) {
             ctx.shadowBlur = Math.max(1, size * .14);
             ctx.shadowOffsetY = unit;
         }
-        ctx.fillStyle = '#fff';
+        ctx.fillStyle = settings?.color || '#fff';
         for (const line of lines) {
             ctx.font = font(line);
             const step = size * line[1] * 1.2;
@@ -1613,7 +1613,8 @@ function drawBlobTag(ctx, info, settings, x, y) {
 function _drawPointInfoBody(p) {
 
     let colorSquareSize = 24;
-    let fontColor = color(255, 200);
+    const ink = globalThis.HODPoints?.tag?.color;
+    let fontColor = ink ? color(ink) : color(255, 200);
     let offsetX = p.posicao.x + 12;
     let curY = p.posicao.y + 4;
     let modes = [...activeVizModes].sort((a, b) => a - b);

@@ -177,7 +177,7 @@
         const ay = (coords && t >= 14 * unit) ? t - 3 * unit : t + (font + 1) * unit;
         ctx.globalAlpha = .98;
         ctx.font = '500 ' + (font * unit) + 'px ui-monospace, Menlo, monospace';
-        ctx.fillStyle = cfg.ink;
+        ctx.fillStyle = cfg.text || cfg.ink;
         ctx.lineWidth = 2.1 * unit; ctx.lineJoin = 'round';
         ctx.strokeStyle = 'rgba(12,6,15,.46)';
         ctx.strokeText(label, ax, ay); ctx.fillText(label, ax, ay);

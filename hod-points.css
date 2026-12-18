@@ -208,3 +208,9 @@
 #hod-scenes #pt-samples[hidden] { display: none; }
 #hod-scenes #pt-samples button { justify-content: flex-start; text-align: left; width: 100%; border: 0; background: transparent; min-height: 28px; font-size: 12px; }
 #hod-scenes #pt-samples button:is(:hover, :focus-visible) { background: #2a1c24; color: #ffd3df; }
+
+/* Label color: one color for box numbers, data labels and tag text */
+#hod-scenes .bt-label-color { display: flex; align-items: center; gap: 8px; margin: 0 0 8px; font-size: 12px; }
+#hod-scenes .bt-label-color label { margin-right: auto; }
+#hod-scenes .bt-label-color input[type="color"] { width: 34px; height: 24px; padding: 0; border: 1px solid #3a3a44; border-radius: 5px; background: none; cursor: pointer; }
+#hod-scenes .bt-label-color button { min-height: 24px; padding: 2px 8px; font-size: 11px; }
