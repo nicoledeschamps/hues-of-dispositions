@@ -5191,7 +5191,7 @@
     <link rel="stylesheet" href="hod-menu.css?v=20261214-studio">
     <link rel="stylesheet" href="hod-studio.css?v=20261214-studio">
     <link rel="stylesheet" href="hod-scenes.css?v=20261217-samples">
-    <link rel="stylesheet" href="hod-points.css?v=20261214-studio">
+    <link rel="stylesheet" href="hod-points.css?v=20261217-size">
     <link rel="stylesheet" href="hod-workspace.css?v=20261217-sync">
     <!-- Mobile debug console (eruda) — triple-tap Saturn icon to toggle -->
     <script>
@@ -5733,6 +5733,14 @@
                 </div>
                 <span class="hint-text"></span>
             </div>
+            <div class="control-group" id="group-6">
+                <label>Size mix <input type="number" class="value-input" id="val-6" value="40"></label>
+                <span id="desc-blobvar" class="visually-hidden">How much box sizes differ — higher values mix small and large boxes</span>
+                <div class="slider-wrapper">
+                    <input type="range" id="slider-6" min="0" max="100" value="40" step="1" aria-describedby="desc-blobvar">
+                </div>
+                <span class="hint-text">Mix small and large boxes.</span>
+            </div>
                 </div>
                 <div class="pt-music">
                     <div class="pt-heading">Move with music<span id="bt-listening"></span></div>
@@ -5741,6 +5749,7 @@
                         <button data-opt="pulse">Pulse<span>Bass</span></button>
                         <button data-opt="rewire">Rewire<span>Kick</span></button>
                         <button data-opt="trails">Trails<span>Highs</span></button>
+                        <button data-opt="sizes" title="Spread box sizes apart on the beat">Size<span>Bass</span></button>
                     </div>
                     <div class="sc-slider"><label for="pt-response">Response</label><output for="pt-response"></output>
                         <input type="range" id="pt-response" min="0" max="100" data-opt="response"></div>
@@ -5902,14 +5911,6 @@
                     <input type="range" id="slider-1" min="0" max="100" value="30" step="0.1" aria-describedby="desc-spectrum">
                 </div>
                 <span class="hint-text"></span>
-            </div>
-            <div class="control-group" id="group-6">
-                <label>Blob Var <input type="number" class="value-input" id="val-6" value="40"></label>
-                <span id="desc-blobvar" class="visually-hidden">Variation in blob size — higher values produce more varied blob sizes</span>
-                <div class="slider-wrapper">
-                    <input type="range" id="slider-6" min="0" max="100" value="40" step="1" aria-describedby="desc-blobvar">
-                </div>
-                <span class="hint-text">Vary the proportions of individual markers.</span>
             </div>
             <div class="control-group" id="group-5">
                 <label>Rate (×10 ms) <input type="number" class="value-input" id="val-5" value="8"></label>
@@ -7319,7 +7320,7 @@
 <script src="delaunator-5.1.0.min.js?v=20261214-studio"></script>
 <script src="hod-shapes.js?v=20261214-studio"></script>
 <script src="hod-scene-renderer.js?v=20261217-ink"></script>
-<script src="hod-tracking.js?v=20261217-face4"></script>
+<script src="hod-tracking.js?v=20261217-size"></script>
 <script src="hod-hand-worker.js?v=20261214-studio"></script>
 <script src="hod-hands.js?v=20261216-seq1"></script>
 <script src="hod-region-fx.js?v=20261214-studio"></script>
@@ -7335,8 +7336,8 @@
 <script src="hod-piece.js?v=20261216-seq4c"></script>
 <script src="hod-patch-layout.js?v=20261214-studio"></script>
 <script src="hod-patch-preview.js?v=20261214-studio"></script>
-<script src="hod-point-player.js?v=20261214-studio"></script>
-<script src="hod-points.js?v=20261216-layers"></script>
+<script src="hod-point-player.js?v=20261217-size"></script>
+<script src="hod-points.js?v=20261217-size"></script>
 <script src="hod-scenes.js?v=20261217-samples"></script>
 <script src="hod-looks.js?v=20261214-studio"></script>
 <script src="hod-frame.js?v=20261214-studio"></script>

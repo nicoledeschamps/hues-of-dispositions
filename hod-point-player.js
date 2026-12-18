@@ -104,7 +104,8 @@
             count: Math.min(56, cfg.count + (cfg.more ? Math.round(cfg.count * amount * .64 * music.hit) : 0)),
             scale: 1 + (cfg.pulse ? amount * (.44 * music.bass + .22 * music.hit) : 0),
             turn: cfg.rewire && amount > 0 ? music.turn : 0,
-            tail: cfg.trails ? amount * Math.max(music.air, music.hit * .7) : 0
+            tail: cfg.trails ? amount * Math.max(music.air, music.hit * .7) : 0,
+            vary: cfg.sizes ? amount * Math.max(music.bass * .7, music.hit) : 0
         };
     }
 

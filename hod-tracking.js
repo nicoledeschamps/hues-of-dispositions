@@ -829,8 +829,9 @@ function _emitBlobs(candidates, numPoints, blobVarLevel, gridSize, byIndex) {
     // Keep the same random proportions for the life of a point. Changing
     // size or modulating variation must also resize existing markers.
     const size = map(paramValues[4], 0, 100, 0.3, 5);
+    // With the Size switch on, the beat spreads box sizes further apart.
+    const variation = blobVarLevel / 100 + (window.HODPoints?.vary || 0) * .9;
     for (const b of trackedPoints) {
-        const variation = blobVarLevel / 100;
         if (controls && !controls.classic) {
             const sizePx = Math.min(videoW, videoH) * Math.max(1, paramValues[4]) * .0024;
             b.width = Math.max(2, sizePx * Math.exp((stableHash01(b.id, 28) * 2 - 1) * variation * 1.1));

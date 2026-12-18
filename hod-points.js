@@ -16,16 +16,16 @@
     const presets = {
         classic: { source: 'zoom', size: 20, count: 10, tone: 'film', labels: [], border: 'box',
             ink: '#969696', fit: 'window', blackout: false, lines: 'off', density: true,
-            more: false, pulse: false, rewire: false, trails: false, magnify: 100 },
+            more: false, pulse: false, rewire: false, trails: false, sizes: false, magnify: 100 },
         wire: { source: 'none', size: 25, count: 17, tone: 'film', labels: [16], border: 'crossed',
             ink: '#ffe0ed', fit: 'window', blackout: false, lines: 'chain', density: false,
-            more: false, pulse: false, rewire: true, trails: true, magnify: 100 },
+            more: false, pulse: false, rewire: true, trails: true, sizes: false, magnify: 100 },
         windows: { source: 'second', size: 37, count: 15, tone: 'film', labels: [17], border: 'box',
             ink: '#fff1ee', fit: 'window', blackout: false, lines: 'near', density: false,
-            more: true, pulse: true, rewire: false, trails: false, magnify: 100 },
+            more: true, pulse: true, rewire: false, trails: false, sizes: false, magnify: 100 },
         pieces: { source: 'main', size: 58, count: 20, tone: 'print', labels: [16], border: 'none',
             ink: '#ff907c', fit: 'window', blackout: true, lines: 'near', density: false,
-            more: true, pulse: false, rewire: true, trails: false, magnify: 100 }
+            more: true, pulse: false, rewire: true, trails: false, sizes: false, magnify: 100 }
     };
     const defaults = { look: 'classic', ...presets.classic, mode: 'texture',
         finger: 0, wander: 0, response: 64 };
@@ -271,6 +271,8 @@
     function getSaved() {
         try {
             const saved = JSON.parse(localStorage.getItem(storeKey));
+            // The Size switch came later: older saves have none.
+            if (saved && saved.sizes === undefined) saved.sizes = false;
             if (!saved || !Object.hasOwn(presets, saved.look) || !Object.hasOwn(target, saved.mode)) return null;
             for (const el of fields) {
                 const key = el.dataset.opt, value = saved[key];
@@ -564,7 +566,7 @@
         if (activeB && error) return '';
         if (!count) return isColorDetectMode(currentMode) ? 'No color matches. Pick a different spot in the preview.' :
             'No matches. Try another target or raise Sensitivity in Detection & motion.';
-        if (videoPlaying && !live && (cfg.more || cfg.pulse || cfg.rewire || cfg.trails)) {
+        if (videoPlaying && !live && (cfg.more || cfg.pulse || cfg.rewire || cfg.trails || cfg.sizes)) {
             if (audioLoaded) return micActive ? 'Listening for sound on the microphone.' :
                 audioPlaying || videoAudioActive ? 'Waiting for sound. Try another song.' : 'Press play to start the song.';
             return usingWebcam ? 'Choose Add song or Mic to move with music.' : 'Choose Add song, Mic or Video sound to move with music.';
@@ -673,6 +675,8 @@
         get revision() { return revision; },
         clearTrails() { player.history.length = 0; },
         get scale() { return beat.scale; },
+        // Extra size spread on the beat (0..1), added to Size mix while the Size switch is on.
+        get vary() { return selected && enabled ? beat.vary || 0 : 0; },
         get signal() { return level; },
         get turn() { return beat.turn; },
         get finger() { return cfg.finger; },

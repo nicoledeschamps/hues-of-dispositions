@@ -33,6 +33,7 @@
 #pt-panel .pt-music { border-top: 1px solid var(--sc-line); margin-top: 12px; padding-block: 13px 5px; }
 .pt-heading { margin-bottom: 8px; }
 #pt-panel .pt-react { grid-template-columns: 1fr 1fr; }
+#pt-panel .pt-react button:last-child:nth-child(odd) { grid-column: span 2; }
 #hod-scenes #pt-panel .pt-react button { gap: 4px; font-size: 11.5px; min-height: 32px; justify-content: space-between; padding: 4px 8px; }
 .pt-react span { font-size: 10px; color: #aba8b1; }
 .pt-react [aria-pressed="true"] span { color: #dda2b5; }
