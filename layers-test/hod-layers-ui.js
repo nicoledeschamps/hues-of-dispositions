@@ -303,7 +303,11 @@ window.HODLayersUI = (function () {
             tick(id + '-join', item.find === 'face' ? 'Draw lines on the face' : 'Join them with lines', item.join, v => set({ join: v })), ink(id + '-ink', 'Color', item.color, '#ff6b4a', (v, live) => set({ color: v }, live)),
             ['face', 'hand'].includes(item.find) && !['main', 'behind'].includes(chosen()?.feed) ? el('p', { className: 'ly-note' }, 'Faces and hands are found in the main video only. Set this box to play the main video.') : null);
         const p = item.piece, rows = [];
-        if (p === 'signal') rows.push(pick(id + '-wave', 'Style', WAVES, item.o.threads ? 'threads' : 'spikes', v => o({ threads: v === 'threads' })), slide(id + '-big', 'Height', 0, 100, item.o.big * 100, v => o({ big: v / 100 }, true)));
+        if (p === 'signal') rows.push(
+            pick(id + '-wave', 'Style', WAVES, item.o.threads ? 'threads' : 'spikes', v => o({ threads: v === 'threads' })),
+            slide(id + '-big', 'Height', 0, 100, item.o.big * 100, v => o({ big: v / 100 }, true)),
+            slide(id + '-mic', 'Mic sensitivity', 0, 300, item.o.micSensitivity ?? 100, v => o({ micSensitivity: v }, true)),
+            el('p', { className: 'ly-note' }, 'Raise it for quieter sounds. Only this wave changes. Recording volume stays the same.'));
         if (p === 'subject') rows.push(slide(id + '-drift', 'Blows away', 0, 100, item.o.drift * 100, v => o({ drift: v / 100 }, true)));
         if (p === 'title') rows.push(el('div', { className: 'ly-field' }, el('label', { htmlFor: id + '-word' }, 'Word'), el('input', { id: id + '-word', type: 'text', maxLength: 14, value: state().word, oninput: e => L.change({ ...state(), word: e.target.value }, true) })));
         if (p === 'ground') rows.push(pick(id + '-c', 'Shade', { 0: 'Light', 3: 'Soft', 2: 'Main color', 1: 'Dark' }, item.o.c, v => o({ c: Number(v) })), tick(id + '-stars', 'Stars', item.o.stars, v => o({ stars: v })));

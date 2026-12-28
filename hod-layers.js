@@ -276,12 +276,23 @@ window.HODLayers = (function () {
         const base = inksOf('')[ground ?? 1], fg = Math.abs(lum(five[0]) - lum(base)) > Math.abs(lum(five[1]) - lum(base)) ? 0 : 1;
         return { ground, fg, ramp: [0, 1, 2, 3].sort((a, b) => lum(five[a]) - lum(five[b])), word: state.word, calm: calm.matches };
     }
+    // Keep the shared spectrum intact for other waves, meters and recordings.
+    function waveSound(m, value) {
+        if (!lastMic || !Number.isFinite(value) || value === 100) return sound;
+        const gain = clamp(value / 100, 0, 3);
+        const scaled = m.waveSound ||= { spec: new Float32Array(sound.spec.length) };
+        for (let i = 0; i < sound.spec.length; i++) scaled.spec[i] = clamp(sound.spec[i] * gain);
+        scaled.low = clamp(sound.low * gain);
+        scaled.beat = gain > 0 && sound.beat;
+        return scaled;
+    }
     function piece(ctx, item) {
         const m = memory(item.id), now = performance.now();
         if (!m.piece) { m.piece = Scene.make(item.piece); m.sheet = document.createElement('canvas'); m.sheet.width = Scene.W; m.sheet.height = Scene.H; m.image = new ImageData(Scene.W, Scene.H); m.px = new Uint32Array(m.image.data.buffer); }
         if (dirty || ((dt || (lastMic && item.piece === 'signal')) && now - m.at >= EVERY && item.piece !== 'ground')) {
             const five = inksOf(item.color), colors = Retro.palette(five).px;
-            const P = m.piece.draw(item.o, surroundings(five), sound, dt ? Math.min(.08, (now - m.at) / 1000) : 0);
+            const input = item.piece === 'signal' ? waveSound(m, item.o.micSensitivity) : sound;
+            const P = m.piece.draw(item.o, surroundings(five), input, dt ? Math.min(.08, (now - m.at) / 1000) : 0);
             for (let i = 0; i < P.length; i++) m.px[i] = P[i] === Scene.CLEAR ? 0 : colors[P[i]];
             m.sheet.getContext('2d').putImageData(m.image, 0, 0);
             m.at = now;
