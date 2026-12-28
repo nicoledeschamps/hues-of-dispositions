@@ -5487,13 +5487,23 @@ function beginRecording(exportSet, mimeType, file, extraNote) {
         onError: (err) => { console.error('Recording file write failed', err); stopThisTake('the file stopped saving (is the disk full?)'); },
     }) : _plainTakeSink();
     recordingStopNote = '';
-    recorder.ondataavailable = (e) => sink.add(e.data);
+    const take = window.HODRecordings?.begin({
+        type: mimeType, ext, width: recW, height: recH, fps: exportSet.fps, quality: exportSet.quality,
+        file: file?.name || '', audio: combinedStream.getAudioTracks().length > 0
+    }, recordingCanvas);
+    recorder.ondataavailable = (e) => {
+        sink.add(e.data);
+        take?.chunk(e.data);
+    };
 
     recorder.onstop = () => {
+        take?.stopped();
         sink.finish(mimeType).then(async (res) => {
             let blob = res.blob;
             // a file take: hand on the saved file (read from disk, not memory) so Save and Add to orbit still work
             if (file && res.kept) { try { blob = await file.handle.getFile(); } catch (e) { blob = null; } }
+            if (blob?.size) take?.finish(blob, file?.handle, !!res.error);
+            else take?.cancel();
             lastRecordedBlob = blob && blob.size ? blob : null;
             lastRecordedSong = lastRecordedBlob ? takeSong : null;
             lastRecordedExt = ext;
@@ -5509,7 +5519,7 @@ function beginRecording(exportSet, mimeType, file, extraNote) {
             else if (file && res.error) HODExport.say(`${note}couldn't save to ${file.name} · nothing was saved, try again`);
             else if (file) HODExport.say(`${note}saved to ${file.name} · ${recW}×${recH}, ${ext.toUpperCase()}, ${HODExport.mb(res.bytes)}`);
             else HODExport.say(lastRecordedBlob
-                ? `${note}ready · ${recW}×${recH}, ${ext.toUpperCase()}, ${HODExport.mb(res.bytes)} · press SAVE RECORDING`
+                ? `${note}ready · ${recW}×${recH}, ${ext.toUpperCase()}, ${HODExport.mb(res.bytes)} · open Recordings to preview or download`
                 : 'nothing was recorded · try again');
         });
     };
@@ -5521,6 +5531,7 @@ function beginRecording(exportSet, mimeType, file, extraNote) {
 
     // A chunk every second: file takes write as they go, memory takes can be measured (no seams, checked)
     try { recorder.start(window.HODExport ? HODExport.TIMESLICE_MS : undefined); } catch (err) {
+        take?.cancel();
         mediaRecorder = null;
         if (file) { try { file.writable.abort(); } catch (e) {} }
         failedRecordingStart(err); return;
@@ -5585,7 +5596,7 @@ function saveRecording() {
     a.href = url;
     let d = new Date();
     let ts = `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}_${String(d.getHours()).padStart(2,'0')}${String(d.getMinutes()).padStart(2,'0')}${String(d.getSeconds()).padStart(2,'0')}`;
-    a.download = `hues-of-dispositions-${ts}.${lastRecordedExt || 'webm'}`;
+    a.download = window.HODRecordings?.latestName() || `hues-of-dispositions-${ts}.${lastRecordedExt || 'webm'}`;
     document.body.appendChild(a);
     a.click();
     a.remove();

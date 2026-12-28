@@ -6976,13 +6976,10 @@
             <h2>Export</h2>
             <button id="studio-return" aria-label="Close export">Done</button>
         </div>
-        <div class="ws-export-info"><span id="studio-dimensions">No source</span><span id="studio-output-type"></span></div>
-        <div id="studio-capture">
-            <button class="selector-btn" id="export-record-btn" style="width:100%;margin:8px 0;background:rgba(124, 64, 80,0.3);border-color:rgba(124, 64, 80,0.5)">RECORD</button>
-            <button class="selector-btn" id="export-screenshot-btn" style="width:100%;margin:4px 0">Save frame</button>
-            <button class="selector-btn" id="export-save-btn" style="width:100%;margin:4px 0" disabled>Save recording</button>
-        </div>
-        <div class="control-group">
+        <button id="takes-open" type="button" aria-haspopup="dialog"><span>Recordings</span><span id="takes-count">View ›</span></button>
+        <p id="takes-status" role="status"></p>
+        <h3 class="take-heading">Next recording</h3>
+        <div class="control-group" id="take-settings">
             <label id="label-export-res">Resolution</label>
             <div class="selector-row" id="export-res-buttons" aria-labelledby="label-export-res">
                 <button class="selector-btn active" data-value="source">SOURCE</button>
@@ -6992,19 +6989,26 @@
             </div>
             <label id="label-export-fmt">Format</label>
             <div class="selector-row" id="export-format-buttons" aria-labelledby="label-export-fmt">
-                <button class="selector-btn active" data-value="webm">WEBM</button>
+                <button class="selector-btn active" data-value="webm">WebM</button>
                 <button class="selector-btn" data-value="mp4">MP4</button>
             </div>
-            <label>FPS <input type="number" class="value-input" id="val-export-fps" value="30"></label>
+            <label for="val-export-fps">Frame rate (fps) <input min="15" max="60" type="number" class="value-input" id="val-export-fps" value="30"></label>
             <div class="slider-wrapper">
-                <input type="range" id="slider-export-fps" min="15" max="60" value="30" step="5">
+                <input type="range" aria-label="Frame rate" id="slider-export-fps" min="15" max="60" value="30" step="1">
             </div>
             <label id="label-export-quality">Quality</label>
             <div class="selector-row" id="export-quality-buttons" aria-labelledby="label-export-quality">
-                <button class="selector-btn" data-value="draft">DRAFT</button>
-                <button class="selector-btn active" data-value="high">HIGH</button>
-                <button class="selector-btn" data-value="max">MAX</button>
+                <button class="selector-btn" data-value="draft">Draft</button>
+                <button class="selector-btn active" data-value="high">High</button>
+                <button class="selector-btn" data-value="max">Max</button>
             </div>
+        </div>
+        <p id="take-estimate"></p>
+        <div class="ws-export-info"><span id="studio-dimensions">No source</span><span id="studio-output-type"></span></div>
+        <div id="studio-capture">
+            <button class="selector-btn" id="export-record-btn" style="width:100%;margin:8px 0;background:rgba(124, 64, 80,0.3);border-color:rgba(124, 64, 80,0.5)">RECORD</button>
+            <button class="selector-btn" id="export-screenshot-btn" style="width:100%;margin:4px 0">Save frame</button>
+            <button class="selector-btn" id="export-save-btn" style="width:100%;margin:4px 0" disabled>Download latest</button>
         </div>
         <details class="ws-fold" id="studio-projection">
             <summary>Live projection</summary>
@@ -7319,10 +7323,29 @@
     </div>
 </div>
 
+<dialog id="takes" aria-labelledby="takes-title">
+    <header><div><h2 id="takes-title">Recordings</h2><p>Stored in this browser. Download a copy before clearing site data.</p></div>
+        <button id="takes-close" type="button">Done</button></header>
+    <div class="takes-body">
+        <nav id="takes-list" aria-label="Recorded videos"></nav>
+        <section id="take-view" hidden>
+            <video id="take-video" controls playsinline preload="metadata" aria-label="Recording preview"></video>
+            <form id="take-form">
+                <label for="take-name">Recording name</label>
+                <div><input id="take-name" maxlength="100" required><button type="submit">Rename</button></div>
+            </form>
+            <p id="take-info"></p>
+            <div id="take-actions"><button id="take-download">Download</button><button id="take-delete">Delete</button></div>
+        </section>
+        <p id="takes-empty">No recordings yet. Choose your settings in Export, then press Record and Stop.</p>
+    </div>
+    <p id="takes-note" role="status"></p>
+</dialog>
+
 <!-- App modules (order matters: core → fx → audio → timeline → mask → tracking) -->
 <div id="delay-status" role="status" hidden style="position:fixed;top:54px;left:50%;transform:translateX(-50%);z-index:9999;background:#07080b;color:#edf1f6;padding:8px 12px;pointer-events:none"></div>
 <script src="hod-flash-safe.js?v=20261217-wcag"></script>
-<script src="hod-core.js?v=20261227-layer-audio"></script>
+<script src="hod-core.js?v=20261227-takes"></script>
 <script src="hod-presets.js?v=20261222-straight"></script>
 <script src="hod-fx.js?v=20261224-layers"></script>
 <script src="hod-frame-history.js?v=20261221-delay"></script>
@@ -7358,6 +7381,9 @@
 <script src="hod-patch-ui.js?v=20261221-studies"></script>
 <script src="hod-orbit.js?v=20261217-samples"></script>
 <script src="hod-flash.js?v=20261221-outline"></script>
+<link rel="stylesheet" href="hod-recordings.css?v=20261227-takes">
+<script src="hod-take-store.js?v=20261227-takes"></script>
+<script src="hod-recordings.js?v=20261227-takes"></script>
 <script src="hod-export.js?v=20261214-studio"></script>
 <script src="hod-piece.js?v=20261216-seq4c"></script>
 <script src="hod-patch-layout.js?v=20261214-studio"></script>

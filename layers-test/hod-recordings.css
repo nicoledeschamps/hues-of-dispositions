@@ -1,0 +1,52 @@
+#hod-scenes #studio-export #takes-open {
+    display:flex; align-items:center; justify-content:space-between; width:100%;
+    margin:12px 0 5px; padding:13px 14px; background:#241a20; color:#ffe1eb;
+    border:1px solid #704150; border-radius:8px; font:600 14px Inter,sans-serif;
+}
+#hod-scenes #takes-open:hover { filter:brightness(1.2); }
+#takes-count { color:#e6aebd; font:13px ui-monospace,monospace; }
+#hod-scenes #studio-export .take-heading { font:600 14px Inter,sans-serif; color:#edf1f4; margin:17px 0 8px; text-transform:none; letter-spacing:0; }
+#hod-scenes #studio-export #take-settings { display:grid; gap:7px; margin:0 0 10px; }
+#hod-scenes #take-settings > label { margin:6px 0 0; font:12px Inter,sans-serif; color:#c4c9cf; letter-spacing:0; text-transform:none; }
+#hod-scenes #take-settings .selector-row { margin:0; }
+#hod-scenes #take-settings .selector-row button { min-height:32px; }
+#hod-scenes #take-settings .selector-row button.active { background:#432733; border-color:#ae7485; color:#ffe4ec; }
+#hod-scenes #studio-export :is(#take-estimate,#takes-status) { font:12px/1.45 Inter,sans-serif; color:#b9b4bd; margin:6px 0; }
+#hod-scenes #studio-export #takes-status { color:#e6aebd; }
+#hod-scenes #studio-export #export-to-file-row[hidden] { display:none; }
+#takes {
+    color-scheme:dark; margin:auto; padding:22px; width:min(940px,94vw); max-height:90vh;
+    box-sizing:border-box; overflow:auto; border:1px solid #41383e; border-radius:15px;
+    background:#101014; color:#edf1f4; font:14px/1.45 Inter,sans-serif; box-shadow:0 22px 95px #000a;
+}
+#takes::backdrop { background:#040408d6; }
+#takes [hidden] { display:none !important; }
+#takes header, #take-actions, #take-form div { display:flex; align-items:center; justify-content:space-between; gap:10px; }
+#takes h2 { margin:0; font:500 24px/1.3 Inter,sans-serif; letter-spacing:-.6px; text-transform:none; }
+#takes p, #takes label, #takes small { display:block; font:12px/1.5 Inter,sans-serif; color:#c4c9cf; margin:5px 0; letter-spacing:0; text-transform:none; }
+#takes :is(button,input) { color:inherit; font:500 13px Inter,sans-serif; text-transform:none; background:#1c1b21; border:1px solid #423a41; padding:10px 14px; border-radius:7px; letter-spacing:0; }
+#takes button { cursor:pointer; }
+#takes button:hover { border-color:#d39aa8; }
+#takes button:disabled { opacity:.5; cursor:default; }
+#takes .takes-body { display:grid; grid-template-columns:minmax(245px,1fr) minmax(0,2fr); gap:22px; margin-top:18px; }
+#takes-list { display:flex; flex-direction:column; gap:6px; max-height:60vh; overflow:auto; }
+#takes #takes-list button { display:flex; gap:11px; align-items:center; text-align:left; padding:9px; background:transparent; }
+#takes #takes-list button[aria-pressed=true] { background:#2b1a21; border-color:#b77a8d; }
+#takes-list img { width:72px; height:54px; object-fit:contain; background:black; border-radius:4px; }
+#takes-list span { min-width:0; }
+#takes-list strong { display:block; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+#takes #takes-list small { margin:4px 0 0; font-size:11px; }
+#takes video { display:block; width:100%; aspect-ratio:16/9; max-height:42vh; background:black; object-fit:contain; border-radius:8px; }
+#takes #take-name { flex:1; min-width:0; background:#09090b; user-select:text; }
+#take-form { margin:14px 0 8px; }
+#take-actions { margin-top:15px; }
+#takes #take-download { background:#d39aa8; color:#290f19; font-weight:600; }
+#takes #take-delete { color:#efadba; background:transparent; }
+#takes #takes-note { color:#edb5c3; }
+#takes #takes-empty { padding:30px 0; grid-column:1/-1; font-size:14px; }
+#takes-list:empty { display:none; }
+@media(max-width:720px) {
+    #takes { padding:14px; }
+    #takes .takes-body { grid-template-columns:1fr; gap:12px; }
+    #takes-list { max-height:22vh; }
+}
