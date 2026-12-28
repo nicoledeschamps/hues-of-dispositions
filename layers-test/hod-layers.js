@@ -306,7 +306,7 @@ window.HODLayers = (function () {
     let fade = null, split = f => f();     // split: draws on one side only while split view is on (hod-core.js)
     function renderMapped(ctx, ids) {
         const patch = HODPatch.isActive();
-        const mapped = new Map(state.items.filter(i => i.kind === 'fx' && i.audio?.enabled).map(i => [i.fx, i]));
+        const mapped = new Map(state.items.filter(i => i.kind === 'fx' && A.enabled(i)).map(i => [i.fx, i]));
         if (!mapped.size) return patch ? HODPatch.render() : HODPatch.renderChain(ids, 'layers');
         if (patch) ids = HODPatchModel.order(HODPatch.graph()).filter(id => activeEffects.has(id) && !hiddenEffects.has(id));
         for (let i = 0; i < ids.length;) {

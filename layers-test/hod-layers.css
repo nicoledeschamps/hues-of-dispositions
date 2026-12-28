@@ -102,3 +102,7 @@
 #hod-scenes .ly-audio .ly-inline { border: 0; margin: 0; padding: 6px 10px 12px; }
 #hod-scenes .ly-audio .ly-slide { grid-template-columns: 65px minmax(0,1fr) 54px; }
 #hod-scenes .ly-audio .ly-note { margin: 0; }
+#hod-scenes .ly-audio-list { min-width: 0; }
+#hod-scenes .ly-sync-actions { display: flex; align-items: center; justify-content: space-between; gap: 6px; flex-wrap: wrap; }
+#hod-scenes #studio-layers .ly-sync-actions button { padding: 7px; font-size: 12px; }
+#hod-scenes #studio-layers .ly-sync-add { color: var(--ws-rose); border-color: #7c4050; }

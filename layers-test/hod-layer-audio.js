@@ -40,19 +40,29 @@ const HODLayerAudio = (() => {
         const bass = energy(30, 250), vocal = energy(250, 4000), hats = energy(4000, 16000);
         return { kick: getEnergyForBand('kick'), bass, vocal, hats, full: Math.sqrt((bass*bass + vocal*vocal + hats*hats) / 3) };
     }
+    // Single connections saved by the first Layers release still play.
+    const routes = item => !item?.audio ? [] : Array.isArray(item.audio) ? item.audio : [item.audio];
+    const enabled = item => routes(item).some(c => c.enabled);
     function sample(items) {
         live = !!(audioLoaded && audioContext && frequencyData && (audioPlaying || micActive || (videoAudioActive && videoPlaying)));
         if (!live) { levels.clear(); return; }
         let input;
         const seen = new Set();
         function read(item) {
-            const cfg = item.audio;
-            if (!cfg?.enabled || item.hidden) return;
+            if (item.hidden || !enabled(item)) return;
             seen.add(item.id);
             input ||= spectrum();
-            const prev = levels.get(item.id);
-            const value = step(prev?.band === cfg.band ? prev.value : 0, input[cfg.band], cfg, audioFrameTicks * 1000 / 60);
-            levels.set(item.id, { value, band: cfg.band });
+            const prev = levels.get(item.id), mix = Object.create(null);
+            const meters = routes(item).map((cfg, i) => {
+                if (!cfg.enabled) return null;
+                const old = prev?.meters[i];
+                const from = old?.band === cfg.band && old.target === cfg.target ? old.value : 0;
+                const value = step(from, input[cfg.band], cfg, audioFrameTicks * 1000 / 60);
+                const strength = value * cfg.intensity / 100;
+                mix[cfg.target] = clamp((mix[cfg.target] || 0) + strength);
+                return { value, strength, band: cfg.band, target: cfg.target };
+            });
+            levels.set(item.id, { mix, meters });
         }
         for (const item of items) {
             read(item);
@@ -60,39 +70,41 @@ const HODLayerAudio = (() => {
         }
         for (const id of levels.keys()) if (!seen.has(id)) levels.delete(id);
     }
-    function amount(item) {
-        return item?.audio?.enabled && live ? (levels.get(item.id)?.value || 0) * item.audio.intensity / 100 : 0;
+    function amount(item, index = 0) {
+        return live ? levels.get(item.id)?.meters[index]?.strength || 0 : 0;
     }
+    const movement = m => !motion.matches && (m.size || m.turn || m.x || m.y);
     function box(item) {
-        const a = amount(item);
-        if (!a || motion.matches) return item;
-        switch (item.audio.target) {
-            case 'size': return { ...item, w: item.w * (1 + .5 * a), h: item.h * (1 + .5 * a) };
-            case 'turn': return { ...item, turn: (item.turn || 0) + 45 * a };
-            case 'x': return { ...item, x: item.x + .2 * a, fx: item.fx + .2 * a };
-            case 'y': return { ...item, y: item.y - .2 * a, fy: item.fy - .2 * a };
-            default: return item;
-        }
+        const m = levels.get(item.id)?.mix;
+        if (!m || !movement(m)) return item;
+        const scale = 1 + .5 * (m.size || 0), dx = .2 * (m.x || 0), dy = -.2 * (m.y || 0);
+        return { ...item, w: item.w * scale, h: item.h * scale, turn: (item.turn || 0) + 45 * (m.turn || 0),
+            x: item.x + dx, y: item.y + dy, fx: item.fx + dx, fy: item.fy + dy };
     }
     function parameter(item) {
-        const a = amount(item);
-        if (!a || !item.audio.target.startsWith('param:')) return;
-        const p = FX_PARAM_MAP[item.fx]?.find(p => 'param:' + p.v === item.audio.target);
-        if (!p || p.modulate === false) return;
-        const c = findParamControl(item.fx, p), base = p.g();
-        if (!c || !Number.isFinite(base) || !Number.isFinite(c.max)) return;
-        const scale = c.scale || 1, end = base >= c.max / scale ? c.min / scale : c.max / scale;
-        if (!Number.isFinite(end)) return;
-        p.s(base + (end - base) * a);
-        return () => p.s(base);
+        const m = item && levels.get(item.id)?.mix;
+        if (!m) return;
+        const held = [];
+        const restore = () => { for (const [p, base] of held) p.s(base); };
+        try {
+            for (const p of FX_PARAM_MAP[item.fx] || []) {
+                const a = m['param:' + p.v];
+                if (!a || p.modulate === false) continue;
+                const c = findParamControl(item.fx, p), base = p.g();
+                if (!c || !Number.isFinite(base) || !Number.isFinite(c.max)) continue;
+                const scale = c.scale || 1, end = base >= c.max / scale ? c.min / scale : c.max / scale;
+                if (!Number.isFinite(end)) continue;
+                held.push([p, base]);
+                p.s(base + (end - base) * a);
+            }
+        } catch (error) { restore(); throw error; }
+        return restore;
     }
-    function transform(ctx, r, target, a) {
+    function transform(ctx, r, m) {
         const x = r.x + r.w / 2, y = r.y + r.h / 2;
-        ctx.translate(x, y);
-        if (target === 'size') ctx.scale(1 + .5 * a, 1 + .5 * a);
-        if (target === 'turn') ctx.rotate(Math.PI / 4 * a);
-        if (target === 'x') ctx.translate(.2 * r.w * a, 0);
-        if (target === 'y') ctx.translate(0, -.2 * r.h * a);
+        ctx.translate(x + .2 * r.w * (m.x || 0), y - .2 * r.h * (m.y || 0));
+        if (m.turn) ctx.rotate(Math.PI / 4 * m.turn);
+        if (m.size) ctx.scale(1 + .5 * m.size, 1 + .5 * m.size);
         ctx.translate(-x, -y);
     }
     function copy(ctx, slot) {
@@ -107,30 +119,33 @@ const HODLayerAudio = (() => {
     }
     // A filter can write pixels directly. Composite its result only when the mapping needs it.
     function start(ctx, item, r) {
-        const a = amount(item);
-        if (!a) return;
-        const target = item.audio.target;
-        if (target.startsWith('param:') || (target !== 'opacity' && (motion.matches || item.kind === 'box'))) return;
+        const m = item && levels.get(item.id)?.mix;
+        if (!m) return;
+        const move = item.kind !== 'box' && movement(m);
+        if (!move && !m.opacity) return;
         const slot = item.kind === 'box' ? 2 : 0;
-        const before = target === 'opacity' || item.kind === 'fx' ? copy(ctx, slot) : null;
+        const before = m.opacity || item.kind === 'fx' ? copy(ctx, slot) : null;
         ctx.save();
         ctx.beginPath(); ctx.rect(r.x, r.y, r.w, r.h); ctx.clip();
-        if (!before) transform(ctx, r, target, a);
+        if (move && item.kind !== 'fx') { ctx.save(); transform(ctx, r, m); }
         return () => {
             try {
-                if (!before) return;
-                if (target === 'opacity') {
-                    ctx.globalAlpha = a;
-                    ctx.drawImage(before, 0, 0);
-                } else {
+                if (move && item.kind !== 'fx') ctx.restore();
+                if (move && item.kind === 'fx') {
                     const after = copy(ctx, 1);
                     ctx.drawImage(before, 0, 0);
-                    transform(ctx, r, target, a);
+                    ctx.save();
+                    transform(ctx, r, m);
                     ctx.drawImage(after, r.x, r.y, r.w, r.h, r.x, r.y, r.w, r.h);
+                    ctx.restore();
+                }
+                if (m.opacity) {
+                    ctx.globalAlpha = m.opacity;
+                    ctx.drawImage(before, 0, 0);
                 }
             } finally { ctx.restore(); }
         };
     }
-    const separate = item => item?.audio?.enabled && !item.audio.target.startsWith('param:');
-    return { bands, defaults, controls, sample, amount, box, parameter, start, separate, step, get live() { return live; } };
+    const separate = item => routes(item).some(c => c.enabled && !c.target.startsWith('param:'));
+    return { bands, defaults, routes, enabled, controls, sample, amount, box, parameter, start, separate, step, get live() { return live; } };
 })();

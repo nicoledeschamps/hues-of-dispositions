@@ -195,11 +195,11 @@
             (i.color === '' || HEX.test(i.color)) && Array.isArray(i.stack) && i.stack.length <= MOST_STACK && i.stack.every(goodLayer);
     }
     function validAudio(item) {
-        const a = item.audio;
-        return (a === undefined || (a && typeof a.enabled === 'boolean' &&
+        const list = Array.isArray(item.audio) ? item.audio : item.audio === undefined ? [] : [item.audio];
+        return list.every(a => a && typeof a.enabled === 'boolean' &&
             ['kick','bass','vocal','hats','full'].includes(a.band) && text(a.target, 90) &&
             (['size','turn','x','y','opacity'].includes(a.target) || item.kind === 'fx' && /^param:\w+$/.test(a.target)) &&
-            num(a.threshold, 0, 99) && num(a.intensity, 0, 100) && num(a.attack, 0, 500) && num(a.release, 0, 1500))) &&
+            num(a.threshold, 0, 99) && num(a.intensity, 0, 100) && num(a.attack, 0, 500) && num(a.release, 0, 1500)) &&
             (item.kind !== 'box' || item.stack.every(validAudio));
     }
     function restore(saved) {
