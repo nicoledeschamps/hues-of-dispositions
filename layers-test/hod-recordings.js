@@ -222,5 +222,9 @@ window.HODRecordings = (() => {
         const row = rows.find(r => r.id === latest);
         return row && clean(row.name) + '.' + row.ext;
     }
-    return { begin, latestName };
+    return {
+        begin, latestName,
+        get saving() { return pending.size > 0; },
+        get tabOnly() { return [...temporary.values()].some(t => !t.row.file); }
+    };
 })();

@@ -92,22 +92,20 @@
     setWho('friends');
     setInterval(() => { const b = typeof lastRecordedBlob !== 'undefined' ? lastRecordedBlob : null; const btn = $('orbit-add-btn'); if (addedBlob && b && b !== addedBlob && !busy && btn.textContent !== 'ADD TO YOUR ORBIT') btn.textContent = 'ADD TO YOUR ORBIT'; }, 1000);
 
-    // inside orbit: a way back
-    if (orbit) {
-      // inside the brand corner, so the top bar keeps its three columns; on phones it takes the H.O.D. mark's place
-      const corner = document.querySelector('.tb-brand');
-      if (corner && !$('orbit-back')) {
-        const back = document.createElement('button');
-        back.id = 'orbit-back'; back.className = 'tb-btn'; back.textContent = '← orbit'; back.title = 'Back to orbit';
-        back.style.cssText = 'width:auto;padding:0 10px;margin-left:10px;font-size:11px;white-space:nowrap';
-        back.onclick = () => window.parent.postMessage({ orbitStudio: 'close' }, location.origin);
-        corner.append(back);
-        document.body.classList.add('in-orbit');
-        const css = document.createElement('style');
-        css.textContent = '@media (max-width:600px){body.in-orbit #top-bar .tb-brand::after,body.in-orbit #top-bar .tb-brand-mark{display:none}body.in-orbit #orbit-back{margin-left:0}}';
-        document.head.append(css);
+    function leaveStudio() {
+      if (busy || recordingPending || isRecording || window.HODRecordings?.saving) {
+        alert(isRecording ? 'Stop recording before leaving Orbit Studio.' : 'Wait for saving to finish before leaving Orbit Studio.');
+        return;
+      }
+      if (orbit) {
+        if (window.HODRecordings?.tabOnly && !confirm('Some recordings are only in this tab. Leave without downloading them?')) return;
+        window.parent.postMessage({ orbitStudio: 'close' }, location.origin);
+      } else {
+        location.assign('https://whatorbitsyou.com/');
       }
     }
+    $('orbit-back').onclick = $('ob-back').onclick = leaveStudio;
+    if (orbit) document.body.classList.add('in-orbit');
   }
 
   // --- Songs from your orbit (the Spotify and Apple Music songs in your rings), as the sound to move to ---
