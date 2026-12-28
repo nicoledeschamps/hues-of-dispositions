@@ -10,6 +10,9 @@ let sphereColorMode = 'white';
 let sphereShape = 'subject';
 let sphereSeparation = 25;
 let sphereBackground = 'auto';
+let sphereMorph = 50;
+let sphereScatter = 30;
+let sphereBreathe = 'on';
 
 function buildSphereGeometry(count) {
     const positions = new Float32Array(count * 3);
@@ -69,7 +72,8 @@ function buildSubjectField(rgba, separation, background, output) {
 
 // Older seven-parameter patches must retain their original sphere shape.
 function upgradeParticleParams(values) {
-    return values.length === 7 ? [...values, 'sphere', 25, 'auto'] : values;
+    const full = values.length === 7 ? [...values, 'sphere', 25, 'auto'] : values;
+    return full.length === 10 ? [...full, 50, 30, 'on'] : full;
 }
 
 function stepSphereSpring(spring, index, dx, dy, reach, strength, dt) {
@@ -111,7 +115,10 @@ const particleSphereRenderer = (() => {
             pointer.active = true;
         }, { passive: true });
     }
-    return function render() {
+    render.bind = bind;
+    render.pointer = pointer;
+    return render;
+    function render() {
         if (!p5Canvas || videoW <= 0 || videoH <= 0) return;
         bind(p5Canvas);
         const count = Math.max(1000, Math.min(14000, Math.round(sphereDensity)));
@@ -190,9 +197,9 @@ if (typeof FX_UI_CONFIG !== 'undefined') {
     FX_CATEGORIES.particlesphere = 'pattern';
     EFFECT_TYPES.draw.push('particlesphere');
     EFFECT_FN_MAP.particlesphere = applyParticleSphere;
-    FX_HINTS.particlesphere = 'Choose Subject to form the image from particles, or Sphere to wrap it around an orb. Person detection follows your silhouette; choose Contrast for objects. Adjust separation for the edge; move the pointer or touch to scatter the points.';
+    FX_HINTS.particlesphere = 'Choose Subject to form the image from particles, Sphere to wrap it around an orb, or Morph to gather you into a turning globe and back. Person detection follows your silhouette; choose Contrast for objects. Adjust separation for the edge; move the pointer or touch to scatter the points.';
     FX_TILE_META.particlesphere = { subtitle: 'Reactive point cloud', tones: ['230, 238, 235', '15, 23, 22'] };
-    FX_DEFAULTS.particlesphere = { sphereDensity:6500, spherePointSize:1.3, sphereRotation:18, sphereDisturbance:65, sphereReach:100, sphereRelief:12, sphereColorMode:'white', sphereShape:'subject', sphereSeparation:25, sphereBackground:'auto' };
+    FX_DEFAULTS.particlesphere = { sphereDensity:6500, spherePointSize:1.3, sphereRotation:18, sphereDisturbance:65, sphereReach:100, sphereRelief:12, sphereColorMode:'white', sphereShape:'subject', sphereSeparation:25, sphereBackground:'auto', sphereMorph:50, sphereScatter:30, sphereBreathe:'on' };
     FX_PARAM_MAP.particlesphere = [
         {v:'sphereDensity',g:()=>sphereDensity,s:v=>sphereDensity=v},
         {v:'spherePointSize',g:()=>spherePointSize,s:v=>spherePointSize=v},
@@ -203,10 +210,16 @@ if (typeof FX_UI_CONFIG !== 'undefined') {
         {v:'sphereColorMode',g:()=>sphereColorMode,s:v=>sphereColorMode=v},
         {v:'sphereShape',g:()=>sphereShape,s:v=>sphereShape=v},
         {v:'sphereSeparation',g:()=>sphereSeparation,s:v=>sphereSeparation=v},
-        {v:'sphereBackground',g:()=>sphereBackground,s:v=>sphereBackground=v}
+        {v:'sphereBackground',g:()=>sphereBackground,s:v=>sphereBackground=v},
+        {v:'sphereMorph',g:()=>sphereMorph,s:v=>sphereMorph=v},
+        {v:'sphereScatter',g:()=>sphereScatter,s:v=>sphereScatter=v},
+        {v:'sphereBreathe',g:()=>sphereBreathe,s:v=>sphereBreathe=v}
     ];
     FX_UI_CONFIG.particlesphere = { label:'Particle Sphere', controls:[
-        {type:'selector',cid:'sphere-shape-buttons',label:'Shape',setter:v=>sphereShape=v,opts:[{v:'subject',l:'SUBJECT'},{v:'sphere',l:'SPHERE'}]},
+        {type:'selector',cid:'sphere-shape-buttons',label:'Shape',setter:v=>sphereShape=v,opts:[{v:'subject',l:'SUBJECT'},{v:'sphere',l:'SPHERE'},{v:'morph',l:'MORPH'}]},
+        {type:'slider',sid:'slider-sphere-morph',vid:'val-sphere-morph',label:'You to globe',min:0,max:100,step:1,setter:v=>sphereMorph=v},
+        {type:'slider',sid:'slider-sphere-scatter',vid:'val-sphere-scatter',label:'Scatter',min:0,max:100,step:1,setter:v=>sphereScatter=v},
+        {type:'selector',cid:'sphere-breathe-buttons',label:'Move by itself',setter:v=>sphereBreathe=v,opts:[{v:'on',l:'ON'},{v:'off',l:'OFF'}]},
         {type:'slider',sid:'slider-sphere-separation',vid:'val-sphere-separation',label:'Background separation',min:0,max:100,step:1,setter:v=>sphereSeparation=v},
         {type:'selector',cid:'sphere-background-buttons',label:'Subject detection',setter:v=>sphereBackground=v,opts:[{v:'auto',l:'PERSON (AI)'},{v:'contrast',l:'CONTRAST'},{v:'dark',l:'DARK BG'},{v:'light',l:'LIGHT BG'}]},
         {type:'slider',sid:'slider-sphere-density',vid:'val-sphere-density',label:'Particles',min:1000,max:14000,step:500,setter:v=>sphereDensity=v},
@@ -217,6 +230,119 @@ if (typeof FX_UI_CONFIG !== 'undefined') {
         {type:'slider',sid:'slider-sphere-relief',vid:'val-sphere-relief',label:'Video relief',min:0,max:60,step:1,setter:v=>sphereRelief=v},
         {type:'selector',cid:'sphere-color-buttons',label:'Color',setter:v=>sphereColorMode=v,opts:[{v:'white',l:'WHITE'},{v:'video',l:'VIDEO'},{v:'mint',l:'MINT'}]}
     ] };
+}
+// Morph draws far more particles than the two older shapes, so the graphics chip does it.
+const PARTICLE_VERTEX = `#version 300 es
+precision highp float;
+uniform sampler2D u_texture, u_mask;
+uniform vec2 u_size, u_pointer;
+uniform float u_count, u_cols, u_rows, u_morph, u_scatter, u_spin, u_point, u_relief, u_push, u_reach, u_cut;
+uniform vec3 u_tone;
+${typeof VIDEO_RECT_GLSL === 'undefined' ? '' : VIDEO_RECT_GLSL}
+out vec3 v_colour;
+float hash(float n){return fract(sin(n*127.1+19.7)*43758.5453);}
+void main(){
+    float id=float(gl_VertexID), a=hash(id), b=hash(id+.37), c=hash(id*1.7+.71);
+    vec2 uv=(vec2(mod(id,u_cols),floor(id/u_cols))+vec2(a,b)*.9+.05)/vec2(u_cols,u_rows);
+    vec3 rgb=textureLod(u_texture,vrToCanvas(uv),0.).rgb;
+    float l=dot(rgb,vec3(.2126,.7152,.0722)), aspect=u_size.x/u_size.y;
+    float who=mix(1.,smoothstep(.3,.7,texture(u_mask,vec2(uv.x,1.-uv.y)).r),u_cut);
+    // Each grain leaves in its own time, so the body peels into the globe instead of sliding.
+    float f=smoothstep(0.,1.,clamp(u_morph*1.7-.7*(.55*(1.-uv.y)+.45*c),0.,1.)), air=4.*f*(1.-f);
+    vec3 flat1=vec3((uv-.5)*vec2(aspect,1.),(l-.5)*(.06+.4*u_relief));
+    float y=uv.y*2.-1., lon=(uv.x-.5)*6.2831853+u_spin, ring=sqrt(max(0.,1.-y*y));
+    vec3 globe=vec3(sin(lon)*ring,y,cos(lon)*ring);
+    globe.yz=mat2(.976,-.218,.218,.976)*globe.yz;
+    globe*=.36*(1.+(l-.45)*(.10+.5*u_relief));
+    vec3 q=mix(flat1,globe,f);
+    float curl=6.2831853*a+air*1.4;
+    q+=vec3(cos(curl),sin(curl),b-.5)*pow(c,2.4)*(.05*air+u_scatter*(.05+.30*air+.16*f));
+    float near=1./(1.-.42*q.z);
+    vec2 at=q.xy*near;
+    vec2 away=at-u_pointer;
+    float dist=length(away), push=max(0.,1.-dist/u_reach);
+    at+=away/max(.001,dist)*push*push*u_push*.16;
+    gl_Position=vec4(vrToCanvas(.5+at/vec2(aspect,1.))*2.-1.,-q.z*.9,1.);
+    float facing=mix(1.,smoothstep(-.34,.30,q.z),f);
+    float seen=mix(who,1.,smoothstep(.35,.9,f));
+    gl_PointSize=max(1.,u_point*u_size.y/360.*near*(.80+.55*l)*(1.-.30*air));
+    if(seen<.08)gl_Position=vec4(2.,2.,2.,1.);
+    vec3 tone=u_tone.r<0.?pow(rgb,vec3(.80))*1.15+.05:u_tone*(.20+1.05*l);
+    v_colour=tone*(.24+.86*facing)*seen;
+}`;
+const PARTICLE_FRAGMENT = `#version 300 es
+precision highp float;
+in vec3 v_colour;
+out vec4 fragColor;
+void main(){
+    vec2 d=gl_PointCoord-.5;
+    if(dot(d,d)>.25)discard;
+    fragColor=vec4(v_colour,1.);
+}`;
+function registerParticlePass(fx) { fx.registerEffect('_grains',PARTICLE_VERTEX,PARTICLE_FRAGMENT); }
+
+const particleMorphStudy = {
+    on:()=>sphereShape === 'morph', band:'bass',
+    amount:()=>sphereScatter, person:()=>sphereShape === 'morph' && sphereBackground === 'auto',
+    prepare(layer,input,dt) {
+        const {fx,key} = layer, gl = fx.gl, program = fx.programs.get('_grains');
+        if (!program) throw Error('No particle shader');
+        particleSphereRenderer.bind(p5Canvas);
+        layer.cloud ||= depthTarget(layer);
+        const rect = fx._videoRect, size = [rect[2]*fx.width,rect[3]*fx.height], aspect = size[0]/size[1];
+        const count = Math.round(Math.max(1000,Math.min(14000,sphereDensity))*6);
+        const cols = Math.ceil(Math.sqrt(count*aspect)), rows = Math.ceil(count/cols);
+        layer.phase = (layer.phase || 0)+dt;
+        // Six degrees a second at most, however far the Rotation slider goes.
+        layer.spin = (layer.spin || 0)+dt*Math.max(-6,Math.min(6,sphereRotation/3))*Math.PI/180;
+        const sway = .5-.5*Math.cos(layer.phase*Math.PI*2/14);
+        const goal = sphereBreathe === 'on' ? sway*Math.min(1,sphereMorph/50) : sphereMorph/100;
+        const set = (name,value) => fx.setUniform('_grains',name,value);
+        set('u_morph',glide(layer,'gather',goal,dt,.32));
+        set('u_scatter',layer.value);
+        set('u_spin',layer.spin);
+        set('u_size',size);
+        set('u_count',count); set('u_cols',cols); set('u_rows',rows);
+        set('u_point',spherePointSize);
+        set('u_relief',glide(layer,'raise',sphereRelief/100,dt));
+        const p = particleSphereRenderer.pointer;
+        set('u_push',glide(layer,'push',p.active ? sphereDisturbance/100 : 0,dt,1.5));
+        if (p.active) layer.touch = [((p.x-videoX)/videoW-.5)*aspect,.5-(p.y-videoY)/videoH];
+        set('u_pointer',layer.touch || [9,9]);
+        set('u_reach',sphereReach/600);
+        set('u_cut',glide(layer,'cut',layer.present ? 1 : 0,dt,1));
+        set('u_tone',sphereColorMode === 'video' ? [-1,0,0] : sphereColorMode === 'mint' ? [.72,.96,.86] : [.96,.97,1]);
+        set('u_videoRect',rect);
+        gl.bindFramebuffer(gl.FRAMEBUFFER,layer.cloud.fbo);
+        gl.viewport(0,0,fx.width,fx.height);
+        gl.enable(gl.DEPTH_TEST);
+        try {
+            gl.clearBufferfv(gl.COLOR,0,[.012,.014,.02,1]);
+            gl.clear(gl.DEPTH_BUFFER_BIT);
+            gl.useProgram(program.program);
+            gl.activeTexture(gl.TEXTURE1);
+            gl.bindTexture(gl.TEXTURE_2D,layer.mask?.tex || input);
+            gl.uniform1i(program.uniforms.u_mask.location,1);
+            gl.activeTexture(gl.TEXTURE0);
+            gl.bindTexture(gl.TEXTURE_2D,input);
+            gl.uniform1i(program.uniforms.u_texture.location,0);
+            gl.drawArrays(gl.POINTS,0,cols*rows);
+        } finally { gl.disable(gl.DEPTH_TEST); }
+        fx.setTexture(key,'u_old',layer.cloud.tex);
+    },
+    frag:typeof BODY_HEADER === 'undefined' ? '' : BODY_HEADER + `
+void main(){
+    vec3 c=texture(u_old,v_texCoord).rgb, glow=vec3(0.);
+    for(int i=0;i<12;i++){
+        float f=(float(i)+.5)/12., t=float(i)*2.399963;
+        glow+=texture(u_old,v_texCoord+vec2(cos(t),sin(t)*u_resolution.x/u_resolution.y)*.012*sqrt(f)).rgb;
+    }
+    finishStudy(c+glow/12.*.42);
+}`
+};
+if (typeof BODY_EFFECTS !== 'undefined') {
+    BODY_EFFECTS.particlesphere = particleMorphStudy;
+    SHADER_CHAIN_ORDER.push('particlesphere');
 }
 if (typeof module !== 'undefined') module.exports = { buildSphereGeometry, buildSubjectGeometry, buildSubjectField, upgradeParticleParams, stepSphereSpring };
 

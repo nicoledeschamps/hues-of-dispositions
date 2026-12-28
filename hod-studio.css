@@ -63,7 +63,8 @@ body { background: #000000; }
     border-radius: 8px;
 }
 .tb-brand-copy strong {
-    font-family: Palatino, 'Book Antiqua', serif;
+    font-family: 'Playfair Display', Palatino, 'Book Antiqua', serif;
+    font-style: normal;
     font-weight: 400;
     font-size: 21px;
     text-transform: none;
@@ -315,15 +316,6 @@ body { background: #000000; }
 #canvas-empty-state .empty-step { color: #c4c9cf; }
 #canvas-empty-state .empty-title { color: #edf1f4; }
 #canvas-empty-state .empty-tip { opacity: 0.8; }
-.onboarding-overlay { background: rgba(0, 0, 0, 0.96); }
-.onboarding-hero h1 { font-family: Palatino, 'Book Antiqua', serif; text-transform: none; letter-spacing: -1px; font-weight: 400; }
-.onboarding-card { background: #101116; border-color: #393d46; border-radius: 12px; }
-.onboarding-card.is-active { border-color: #d39aa8; box-shadow: none; animation: none; }
-.onboarding-card.is-complete { background: #161b18; border-color: #53665b; }
-.onboarding-card.is-locked { opacity: 0.6; }
-.onboarding-controls .ob-btn { border-radius: 6px; background: #24262e; border-color: #555b66; }
-.onboarding-launch { border-radius: 6px; background: #edf1f4; color: #07080b; box-shadow: none; }
-
 @media (min-width: 901px) {
     .panel { top: calc(var(--topbar-h) + 16px); max-height: calc(100dvh - var(--topbar-h) - 32px); }
     #left-panel { left: 16px; }
@@ -361,7 +353,7 @@ body { background: #000000; }
     .panel .header-section { padding-bottom: 8px; margin-bottom: 0; }
     #top-bar .tb-brand-mark { width: 28px; height: 28px; }
     #top-bar .tb-brand { gap: 7px; }
-    #top-bar .tb-brand::after { content: 'H.O.D.'; font: 16px Palatino, 'Book Antiqua', serif; color: #edf1f4; }
+    #top-bar .tb-brand::after { content: 'H.O.D.'; font: 16px 'Playfair Display', Palatino, 'Book Antiqua', serif; color: #edf1f4; }
     .panel > #ui-controls { order: 2; }
     .panel > .guide-rail { order: 3; max-height: 180px; }
     .sheet-handle { background: #07080b; border-bottom: 1px solid #393d46; }
@@ -391,3 +383,22 @@ body { background: #000000; }
 .section-intro.is-visible {
     box-shadow: inset 3px 0 0 var(--orbit-rose);
 }
+
+/* Timeline works with a pen or finger: our own drags, no browser panning.
+   The clip area keeps vertical finger-scroll for its lanes. */
+#tl-track-inner { touch-action: pan-y; }
+#tl-ruler,
+#timeline-container .timeline-segment,
+#timeline-container .seg-handle,
+#tl-resize-handle,
+#tl-song-overview,
+#tl-overview-window,
+.tl-sublane-canvas { touch-action: none; }
+/* Keyboard focus on the clip area: rose ring drawn inside so the edges never clip it. */
+#timeline-container #tl-track-inner:focus { outline: none; }
+#timeline-container #tl-track-inner:focus-visible {
+    outline: 2px solid var(--orbit-rose);
+    outline-offset: -2px;
+    box-shadow: inset 0 0 0 4px rgba(124, 64, 80, 0.35);
+}
+#timeline-container #tl-btn-snap[aria-pressed="false"] { opacity: 0.6; }

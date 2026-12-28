@@ -25,6 +25,30 @@ void main() {
     fragColor = texture(u_texture, v_texCoord);
 }`;
 
+// Where the video sits inside the canvas, in texture coords (x, y from the bottom, w, h). The canvas is
+// bigger than the video (portrait clips are pillarboxed, short clips sit at the top), so lens-style
+// effects use this to centre on the video and to keep their samples inside it. Set by _renderPass.
+const VIDEO_RECT_GLSL = `
+uniform vec4 u_videoRect;
+vec4 vrRect() { return (u_videoRect.z > 0.0 && u_videoRect.w > 0.0) ? u_videoRect : vec4(0.0, 0.0, 1.0, 1.0); }
+vec2 vrToLocal(vec2 uv) { vec4 r = vrRect(); return (uv - r.xy) / r.zw; }
+vec2 vrToCanvas(vec2 l) { vec4 r = vrRect(); return r.xy + l * r.zw; }
+vec2 vrClamp(vec2 uv, vec2 res) {
+    vec4 r = vrRect(); vec2 h = 0.5 / res;
+    return clamp(uv, max(r.xy, vec2(0.0)) + h, min(r.xy + r.zw, vec2(1.0)) - h);
+}
+// Like vrClamp, but stops at the last texel the video fully covers. When the video's edge falls part-way into
+// a pixel, that pixel is drawn black, and vrClamp's bilinear sample blends it in (dark streaks wherever a lens
+// effect samples past the edge). Same limits as the CPU curve (applyCurve in hod-fx.js).
+vec2 vrClampInner(vec2 uv, vec2 res) {
+    vec4 r = vrRect();
+    vec2 lo = (ceil(r.xy * res - 0.001) + 0.5) / res;
+    vec2 hi = (floor((r.xy + r.zw) * res + 0.001) - 0.5) / res;
+    vec2 h = 0.5 / res;
+    return clamp(uv, max(lo, h), max(min(hi, 1.0 - h), max(lo, h)));
+}
+`;
+
 
 // ═══════════════════════════════════════════════════════════════
 // GLSL Fragment Shaders — 20 GPU Effects
@@ -40,6 +64,10 @@ uniform vec2 u_resolution;
 uniform float u_intensity;
 uniform float u_threshold;
 uniform float u_radius;
+uniform float u_spread;     // 0..1 (0.5 = starting value): how far the glow reaches
+uniform float u_exposure;   // 1.0 = starting value
+uniform float u_blend;      // 0 add, 1 screen, 2 soft light
+uniform float u_anamorphic; // 1 = wide horizontal streaks only
 uniform float u_opacity;
 out vec4 fragColor;
 float gaussian(float x, float sigma) {
@@ -48,14 +76,15 @@ float gaussian(float x, float sigma) {
 void main() {
     vec4 orig = texture(u_texture, v_texCoord);
     vec2 texel = 1.0 / u_resolution;
-    float sigma = u_radius * 8.0;
+    float sigma = u_radius * 8.0 * (0.5 + u_spread);
+    float hWide = u_anamorphic > 0.5 ? 3.0 : 1.0;
     const int samples = 16;
     vec3 bloom = vec3(0.0);
     float totalW = 0.0;
     // Horizontal pass samples
     for (int i = -samples; i <= samples; i++) {
         float offset = float(i) * sigma / float(samples);
-        vec2 uv = v_texCoord + vec2(offset * texel.x, 0.0);
+        vec2 uv = v_texCoord + vec2(offset * hWide * texel.x, 0.0);
         vec3 s = texture(u_texture, uv).rgb;
         float lum = dot(s, vec3(0.2126, 0.7152, 0.0722));
         if (lum > u_threshold) {
@@ -63,8 +92,9 @@ void main() {
             bloom += s * w; totalW += w;
         }
     }
-    // Vertical pass samples
+    // Vertical pass samples (none for anamorphic: horizontal light streaks)
     for (int i = -samples; i <= samples; i++) {
+        if (u_anamorphic > 0.5) break;
         float offset = float(i) * sigma / float(samples);
         vec2 uv = v_texCoord + vec2(0.0, offset * texel.y);
         vec3 s = texture(u_texture, uv).rgb;
@@ -75,10 +105,21 @@ void main() {
         }
     }
     if (totalW > 0.0) bloom /= totalW;
-    vec3 result = orig.rgb + bloom * u_intensity * 1.5;
-    // Reinhard tone mapping to prevent harsh clipping
-    result = result / (result + vec3(1.0));
-    result *= 1.8;
+    vec3 glow = clamp(bloom * u_intensity * u_exposure, 0.0, 1.0);
+    vec3 result;
+    if (u_blend > 1.5) {
+        // soft light
+        vec3 lo = orig.rgb - (1.0 - 2.0 * glow) * orig.rgb * (1.0 - orig.rgb);
+        vec3 hi = orig.rgb + (2.0 * glow - 1.0) * (sqrt(orig.rgb) - orig.rgb);
+        result = mix(lo, hi, step(0.5, glow));
+    } else if (u_blend > 0.5) {
+        result = 1.0 - (1.0 - orig.rgb) * (1.0 - glow);   // screen
+    } else {
+        result = orig.rgb + bloom * u_intensity * u_exposure * 1.5;
+        // Reinhard tone mapping to prevent harsh clipping
+        result = result / (result + vec3(1.0));
+        result *= 1.8;
+    }
     fragColor = vec4(mix(orig.rgb, clamp(result, 0.0, 1.0), u_opacity), 1.0);
 }`;
 
@@ -126,71 +167,66 @@ void main() {
     fragColor = vec4(mix(orig, clamp(result, 0.0, 1.0), u_opacity), 1.0);
 }`;
 
-// ── 3. CRT (phosphor dots, edge darkening, warm temp) ───────
+// ── 3. CRT (chroma split, static, scanlines, corner darkening) ───────
+// Matches the CPU version (applyCRT in hod-fx.js) at the same settings: scanlines are one dark row in every
+// scanWeight+1 CSS pixels, static is sparse specks on every other pixel, and nothing happens outside the
+// video. Phosphor masks (and the glow that goes with them) only exist on the CPU, so a phosphor setting
+// sends CRT there (GPU_MISSING below); with phosphor 'none' the CPU ignores glow, and so does this.
 const FRAG_CRT = `#version 300 es
 precision highp float;
 in vec2 v_texCoord;
 uniform sampler2D u_texture;
 uniform vec2 u_resolution;
 uniform float u_time;
-uniform float u_chroma;
+uniform float u_chroma;     // CSS pixels
 uniform float u_static;
 uniform float u_scanWeight;
-uniform float u_glow;
 uniform float u_curvature;
+uniform float u_density;    // device pixels per CSS pixel
 uniform float u_opacity;
 out vec4 fragColor;
+${VIDEO_RECT_GLSL}
 float hash(vec2 p) { return fract(sin(dot(p, vec2(12.9898,78.233)))*43758.5453); }
 void main() {
     vec4 orig = texture(u_texture, v_texCoord);
+    vec2 lv = vrToLocal(v_texCoord); // position inside the video, 0..1
+    if (lv.x < 0.0 || lv.x > 1.0 || lv.y < 0.0 || lv.y > 1.0) { fragColor = vec4(orig.rgb, 1.0); return; }
     vec2 uv = v_texCoord;
-    if (u_curvature > 0.05) {
-        vec2 cc = uv - 0.5;
-        uv = 0.5 + cc * (1.0 + dot(cc,cc) * u_curvature * 0.8);
-        if (uv.x<0.0||uv.x>1.0||uv.y<0.0||uv.y>1.0) { fragColor = vec4(0,0,0,1); return; }
-    }
     vec2 texel = 1.0 / u_resolution;
-    float chrOff = u_chroma * texel.x;
+    float dens = max(u_density, 0.5);
+    // Device pixel inside the video, counted from its top-left corner like the CPU loop
+    vec4 vr = vrRect();
+    vec2 pix = floor(vec2(gl_FragCoord.x, u_resolution.y - gl_FragCoord.y));
+    vec2 vStart = floor(vec2(vr.x, 1.0 - vr.y - vr.w) * u_resolution);
+    vec2 dp = pix - vStart;
+    float chrOff = floor(u_chroma * dens + 0.5) * texel.x;
     vec3 col = vec3(
-        texture(u_texture, vec2(uv.x+chrOff, uv.y)).r,
+        texture(u_texture, vrClamp(vec2(uv.x+chrOff, uv.y), u_resolution)).r,
         texture(u_texture, uv).g,
-        texture(u_texture, vec2(uv.x-chrOff, uv.y)).b);
+        texture(u_texture, vrClamp(vec2(uv.x-chrOff, uv.y), u_resolution)).b);
+    if (u_static > 0.0 && mod(dp.x, 2.0) < 0.5 && mod(dp.y, 2.0) < 0.5) {
+        float t = floor(u_time * 30.0);
+        vec2 sp = dp * 0.5 + vec2(t * 7.13, t * 3.71);
+        if (hash(sp) < u_static * 0.3)
+            col += vec3(floor(hash(sp + 19.19) * 60.0 * u_static + 0.5) / 255.0);
+    }
+    float m = 1.0;
     if (u_scanWeight > 0.0) {
-        float sl = sin(uv.y * u_resolution.y * 3.14159) * 0.5 + 0.5;
-        col *= 1.0 - (1.0-sl) * u_scanWeight * 0.3;
+        float lineH = max(2.0, u_scanWeight + 1.0), lineOn = max(1.0, u_scanWeight * 0.5);
+        if (mod(dp.y / dens, lineH) < lineOn) m = 1.0 - min(1.0, 0.15 * u_scanWeight);
     }
-    if (u_static > 0.0) {
-        float n = hash(uv*u_resolution + u_time*1000.0);
-        if (n > 1.0-u_static*0.3) col += vec3(n*0.25*u_static);
-    }
-    // Phosphor dot pattern (RGB triads)
-    if (u_glow > 0.1) {
-        vec2 dotPos = uv * u_resolution;
-        float subpixel = mod(floor(dotPos.x), 3.0);
-        vec3 phosphorMask = vec3(0.0);
-        if (subpixel < 0.5) phosphorMask = vec3(1.0, 0.2, 0.2);
-        else if (subpixel < 1.5) phosphorMask = vec3(0.2, 1.0, 0.2);
-        else phosphorMask = vec3(0.2, 0.2, 1.0);
-        col = col * mix(vec3(1.0), phosphorMask, u_glow * 0.5);
-        // Phosphor glow bleed between dots
-        vec3 glow = vec3(0.0);
-        for (int i = -1; i <= 1; i++) {
-            vec2 neighborUV = uv + vec2(float(i) * texel.x * 1.5, 0.0);
-            glow += texture(u_texture, neighborUV).rgb;
-        }
-        glow /= 3.0;
-        col += glow * 0.08 * u_glow;
-    }
-    // Warm CRT color temperature
-    col *= vec3(1.02, 1.0, 0.96);
-    // Edge darkening from curvature
+    // Curvature darkens the corners (same ring as the CPU version) instead of cutting them to black
     if (u_curvature > 0.05) {
-        vec2 edge = smoothstep(vec2(0.0), vec2(0.05), uv) * smoothstep(vec2(0.0), vec2(0.05), 1.0 - uv);
-        float edgeDark = edge.x * edge.y;
-        float dist = length(uv - 0.5) * 2.0;
-        edgeDark *= 1.0 - dist * dist * u_curvature * 0.3;
-        col *= clamp(edgeDark, 0.0, 1.0);
+        vec2 vpx = vr.zw * u_resolution;
+        float dist = length((lv - 0.5) * vpx);
+        float inner = min(vpx.x, vpx.y) * 0.3;
+        float outer = max(vpx.x, vpx.y) * (0.55 + u_curvature * 0.2);
+        float t = clamp((dist - inner) / max(outer - inner, 1.0), 0.0, 1.0);
+        float dark = t < 0.7 ? (t / 0.7) * u_curvature * 0.3
+                             : mix(u_curvature * 0.3, u_curvature * 0.8, (t - 0.7) / 0.3);
+        m *= 1.0 - dark;
     }
+    col = clamp(col, 0.0, 1.0) * m;
     fragColor = vec4(mix(orig.rgb, clamp(col,0.0,1.0), u_opacity), 1.0);
 }`;
 
@@ -203,18 +239,20 @@ uniform float u_intensity;
 uniform float u_radius;
 uniform vec3 u_color;
 uniform float u_opacity;
+uniform vec2 u_resolution;
 out vec4 fragColor;
+${VIDEO_RECT_GLSL}
 void main() {
     vec4 orig = texture(u_texture, v_texCoord);
-    // Asymmetric: slightly stronger at bottom (like real lens)
-    vec2 center = vec2(0.5, 0.52);
-    vec2 d = v_texCoord - center;
-    d.y *= 0.9;
-    float dist = length(d) * 2.0;
-    // Smoother power curve falloff
-    float vig = 1.0 - pow(dist * u_intensity, 2.5);
-    vig = smoothstep(0.0, 1.0, vig);
-    vec3 result = mix(u_color, orig.rgb, clamp(vig, 0.0, 1.0));
+    // Same ring as the CPU version: clear inside maxDim*radius*0.4, fading linearly to the colour at
+    // u_intensity strength by maxDim*map(radius, 0.2..1, 0.45..0.85), measured in pixels from the video's centre.
+    vec2 vpx = vrRect().zw * u_resolution;
+    float dist = length((vrToLocal(v_texCoord) - 0.5) * vpx);
+    float maxDim = max(vpx.x, vpx.y);
+    float inner = maxDim * u_radius * 0.4;
+    float outer = maxDim * (0.45 + (u_radius - 0.2) * 0.5);
+    float a = u_intensity * clamp((dist - inner) / max(outer - inner, 1.0), 0.0, 1.0);
+    vec3 result = mix(orig.rgb, u_color, a);
     fragColor = vec4(mix(orig.rgb, result, u_opacity), 1.0);
 }`;
 
@@ -780,6 +818,77 @@ void main() {
 }`;
 
 
+// ── ASCII ────────────────────────────────────────────────────
+// Each cell of the video becomes one character. The characters are drawn once into u_glyphs (a row of
+// slots: the tone ramp, least ink first, then the outline characters - / | \), and stamped per cell.
+const FRAG_ASCII = `#version 300 es
+precision highp float;
+in vec2 v_texCoord;
+uniform sampler2D u_texture;
+uniform sampler2D u_glyphs;
+uniform vec2 u_resolution;
+uniform vec4 u_videoRect;     // video area: x, y (from the bottom), width, height, all 0..1
+uniform float u_cell;         // cell width in canvas pixels (height is 1.5x)
+uniform float u_rampCount;    // tone characters in u_glyphs
+uniform float u_atlasCount;   // all slots: tone characters + 4 outline characters
+uniform float u_contrast;     // 1 = as filmed
+uniform float u_invert;
+uniform float u_edgeLimit;    // Sobel strength that makes an outline; very large = off
+uniform float u_colorMode;    // 0 mono, 1 colour, 2 green, 3 amber, 4 cyan
+uniform float u_opacity;
+out vec4 fragColor;
+
+vec2 cellPx() { return vec2(u_cell, floor(u_cell * 1.5 + 0.5)); }
+vec2 vidPx() { return u_videoRect.zw * u_resolution; }
+// A point given in pixels from the video's top-left corner, as a texture coordinate.
+vec2 toUV(vec2 px) { vec2 r = px / vidPx(); return u_videoRect.xy + vec2(r.x, 1.0 - r.y) * u_videoRect.zw; }
+float lum(vec3 c) { return dot(c, vec3(0.299, 0.587, 0.114)); }
+float cellLum(vec2 cell) { return lum(texture(u_texture, toUV((cell + 0.5) * cellPx())).rgb); }
+
+void main() {
+    vec4 orig = texture(u_texture, v_texCoord);
+    vec2 rel = (v_texCoord - u_videoRect.xy) / u_videoRect.zw;
+    if (rel.x < 0.0 || rel.y < 0.0 || rel.x > 1.0 || rel.y > 1.0) { fragColor = orig; return; }
+    vec2 cp = cellPx();
+    vec2 p = vec2(rel.x, 1.0 - rel.y) * vidPx();
+    vec2 q = p / cp;
+    vec2 cell = floor(q);
+    vec2 local = fract(q);
+
+    // the cell's colour: four samples spread over it
+    vec2 o = cp * 0.25;
+    vec2 c0 = (cell + 0.5) * cp;
+    vec3 rgb = (texture(u_texture, toUV(c0 + vec2(-o.x, -o.y))).rgb + texture(u_texture, toUV(c0 + vec2(o.x, -o.y))).rgb +
+                texture(u_texture, toUV(c0 + vec2(-o.x, o.y))).rgb + texture(u_texture, toUV(c0 + vec2(o.x, o.y))).rgb) * 0.25;
+    // colour mode judges a cell by how strong its colour is, so a red flower isn't read as a dark hole
+    float base = u_colorMode > 0.5 && u_colorMode < 1.5 ? max(rgb.r, max(rgb.g, rgb.b)) : lum(rgb);
+    float t = clamp((base - 0.5) * u_contrast + 0.5, 0.0, 1.0);
+    if (u_invert > 0.5) t = 1.0 - t;
+    float slot = min(floor(t * u_rampCount), u_rampCount - 1.0);
+
+    if (u_edgeLimit < 100.0) {
+        float tl = cellLum(cell + vec2(-1, -1)), tc = cellLum(cell + vec2(0, -1)), tr = cellLum(cell + vec2(1, -1));
+        float ml = cellLum(cell + vec2(-1, 0)),                                    mr = cellLum(cell + vec2(1, 0));
+        float bl = cellLum(cell + vec2(-1, 1)),  bc = cellLum(cell + vec2(0, 1)),  br = cellLum(cell + vec2(1, 1));
+        float gx = (tr + 2.0 * mr + br) - (tl + 2.0 * ml + bl);
+        float gy = (bl + 2.0 * bc + br) - (tl + 2.0 * tc + tr);
+        if (length(vec2(gx, gy)) > u_edgeLimit) {
+            float a = mod(degrees(atan(gy, gx)) + 180.0, 180.0);
+            float e = (a < 22.5 || a >= 157.5) ? 2.0 : a < 67.5 ? 1.0 : a < 112.5 ? 0.0 : 3.0; // | / - \
+            slot = u_rampCount + e;
+            t = max(t, 0.75);
+        }
+    }
+
+    // smooth sampling of the character without seams at cell borders
+    vec2 dx = dFdx(q) * vec2(1.0 / u_atlasCount, 1.0), dy = dFdy(q) * vec2(1.0 / u_atlasCount, 1.0);
+    float ink = textureGrad(u_glyphs, vec2((slot + local.x) / u_atlasCount, local.y), dx, dy).r;
+
+    vec3 tint = u_colorMode < 0.5 ? vec3(t) : u_colorMode < 1.5 ? rgb : u_colorMode < 2.5 ? vec3(0.0, t, 0.0)
+              : u_colorMode < 3.5 ? vec3(t, t * 0.75, 0.0) : vec3(0.0, t, t);
+    fragColor = vec4(mix(orig.rgb, tint * ink, u_opacity), 1.0);
+}`;
+
 // ═══════════════════════════════════════════════════════════════
 // Phase 2.5 — 10 Additional Effects + Blend Modes
 // ═══════════════════════════════════════════════════════════════
@@ -925,44 +1034,63 @@ void main() {
     fragColor = vec4(mix(orig.rgb, result, u_opacity), 1.0);
 }`;
 
-// ── 25. Dither (Bayer + gamma correction) ────────────────────
+// ── 25. Dither: ordered (Bayer 2/4/8) onto a palette ──────────
+// Same rule as the CPU version (hod-fx.js applyDithering): each block is nudged by its Bayer threshold, then takes
+// the nearest palette colour by redmean distance, blended with the original by Strength. FLOYD stays on the CPU
+// (each pixel there waits for the error of the ones before it), see GPU_MISSING.
 const FRAG_DITHER = `#version 300 es
 precision highp float;
 in vec2 v_texCoord;
 uniform sampler2D u_texture;
 uniform vec2 u_resolution;
-uniform float u_strength;
-uniform float u_pixelation;
-uniform float u_colorCount;
+uniform vec4 u_videoRect;     // video area: x, y (from the bottom), width, height, all 0..1
+uniform float u_strength;     // 0..1 mix with the original
+uniform float u_pixelation;   // block size in canvas pixels
+uniform float u_matrix;       // 2, 4 or 8
+uniform float u_palCount;     // colours used (2..18)
+uniform vec3 u_pal[18];       // 0..255
 uniform float u_opacity;
 out vec4 fragColor;
-float bayer8(vec2 pos) {
-    const float m[64] = float[64](
-        0.0,32.0,8.0,40.0,2.0,34.0,10.0,42.0,
-        48.0,16.0,56.0,24.0,50.0,18.0,58.0,26.0,
-        12.0,44.0,4.0,36.0,14.0,46.0,6.0,38.0,
-        60.0,28.0,52.0,20.0,62.0,30.0,54.0,22.0,
-        3.0,35.0,11.0,43.0,1.0,33.0,9.0,41.0,
-        51.0,19.0,59.0,27.0,49.0,17.0,57.0,25.0,
-        15.0,47.0,7.0,39.0,13.0,45.0,5.0,37.0,
-        63.0,31.0,55.0,23.0,61.0,29.0,53.0,21.0);
-    int x = int(mod(pos.x, 8.0));
-    int y = int(mod(pos.y, 8.0));
-    return m[y * 8 + x] / 64.0;
+
+float bayer(ivec2 b, int n) {
+    if (n == 2) { const float m2[4] = float[4](0.0,2.0,3.0,1.0); return m2[b.y * 2 + b.x]; }
+    if (n == 4) { const float m4[16] = float[16](0.0,8.0,2.0,10.0, 12.0,4.0,14.0,6.0, 3.0,11.0,1.0,9.0, 15.0,7.0,13.0,5.0); return m4[b.y * 4 + b.x]; }
+    const float m8[64] = float[64](
+        0.0,32.0,8.0,40.0,2.0,34.0,10.0,42.0,  48.0,16.0,56.0,24.0,50.0,18.0,58.0,26.0,
+        12.0,44.0,4.0,36.0,14.0,46.0,6.0,38.0,  60.0,28.0,52.0,20.0,62.0,30.0,54.0,22.0,
+        3.0,35.0,11.0,43.0,1.0,33.0,9.0,41.0,   51.0,19.0,59.0,27.0,49.0,17.0,57.0,25.0,
+        15.0,47.0,7.0,39.0,13.0,45.0,5.0,37.0,  63.0,31.0,55.0,23.0,61.0,29.0,53.0,21.0);
+    return m8[b.y * 8 + b.x];
 }
+
 void main() {
     vec4 orig = texture(u_texture, v_texCoord);
-    vec2 px = floor(v_texCoord * u_resolution / u_pixelation) * u_pixelation;
-    vec4 sampled = texture(u_texture, (px + 0.5) / u_resolution);
-    // Gamma correction before dithering
-    float gamma = 1.6;
-    vec3 col = pow(sampled.rgb, vec3(gamma));
-    float bayerVal = bayer8(px) - 0.5;
-    float levels = max(1.0, u_colorCount - 1.0);
-    vec3 dithered = floor(col * levels + bayerVal * u_strength * 0.6 + 0.5) / levels;
-    // Reverse gamma
-    dithered = pow(dithered, vec3(1.0 / gamma));
-    fragColor = vec4(mix(orig.rgb, clamp(dithered, 0.0, 1.0), u_opacity), 1.0);
+    vec2 rel = (v_texCoord - u_videoRect.xy) / u_videoRect.zw;
+    if (rel.x < 0.0 || rel.y < 0.0 || rel.x > 1.0 || rel.y > 1.0) { fragColor = orig; return; }
+    vec2 vid = u_videoRect.zw * u_resolution;
+    vec2 p = floor(vec2(rel.x, 1.0 - rel.y) * vid);            // pixel from the video's top-left
+    float px = max(1.0, u_pixelation);
+    vec2 block = floor(p / px);
+    // the block's own colour (its middle), so Pixelation makes real blocks
+    vec2 mid = min(block * px + floor(px * 0.5), vid - 1.0) + 0.5;
+    vec2 uv = u_videoRect.xy + vec2(mid.x / vid.x, 1.0 - mid.y / vid.y) * u_videoRect.zw;
+    vec3 src = texture(u_texture, uv).rgb * 255.0;
+    int n = int(u_matrix + 0.5);
+    ivec2 b = ivec2(mod(block, float(n)));
+    float threshold = bayer(b, n) / float(n * n) * 255.0;
+    vec3 c = src + (threshold - 128.0) * 0.5;
+    // nearest palette colour, redmean distance (as the CPU version)
+    vec3 best = u_pal[0]; float bestD = 1e20;
+    int count = int(u_palCount + 0.5);
+    for (int i = 0; i < 18; i++) {
+        if (i >= count) break;
+        vec3 q = u_pal[i], d = c - q;
+        float rMean = (c.r + q.r) * 0.5;
+        float dist = (2.0 + rMean / 256.0) * d.r * d.r + 4.0 * d.g * d.g + (2.0 + (255.0 - rMean) / 256.0) * d.b * d.b;
+        if (dist < bestD) { bestD = dist; best = q; }
+    }
+    vec3 outc = mix(orig.rgb, best / 255.0, u_strength);
+    fragColor = vec4(mix(orig.rgb, outc, u_opacity), 1.0);
 }`;
 
 // ── 26. Swirl ────────────────────────────────────────────────
@@ -975,12 +1103,13 @@ uniform float u_angle;
 uniform float u_radius;
 uniform float u_opacity;
 out vec4 fragColor;
+${VIDEO_RECT_GLSL}
 void main() {
     vec4 orig = texture(u_texture, v_texCoord);
-    vec2 center = vec2(0.5);
-    vec2 delta = v_texCoord - center;
-    vec2 aspect = vec2(1.0, u_resolution.y / u_resolution.x);
-    float dist = length(delta * aspect) * 2.0;
+    // Work in pixels around the video's centre; radius is a share of the video's shorter side (like the CPU version)
+    vec2 vpx = vrRect().zw * u_resolution;
+    vec2 delta = (vrToLocal(v_texCoord) - 0.5) * vpx;
+    float dist = length(delta) / (0.5 * min(vpx.x, vpx.y));
     float radius = u_radius;
     vec2 uv = v_texCoord;
     if (dist < radius) {
@@ -988,7 +1117,7 @@ void main() {
         float theta = pct * pct * u_angle;
         float s = sin(theta), c = cos(theta);
         delta = vec2(delta.x * c - delta.y * s, delta.x * s + delta.y * c);
-        uv = clamp(center + delta, 0.0, 1.0);
+        uv = vrClamp(vrToCanvas(delta / vpx + 0.5), u_resolution);
     }
     vec3 result = texture(u_texture, uv).rgb;
     fragColor = vec4(mix(orig.rgb, result, u_opacity), 1.0);
@@ -1007,16 +1136,18 @@ uniform float u_speed;
 uniform float u_damping;
 uniform float u_opacity;
 out vec4 fragColor;
+${VIDEO_RECT_GLSL}
 void main() {
     vec4 orig = texture(u_texture, v_texCoord);
-    vec2 center = vec2(0.5);
-    vec2 delta = v_texCoord - center;
-    float dist = length(delta * u_resolution);
-    float maxR = length(u_resolution) * 0.5;
+    // Rings spread from the video's centre, measured in pixels so they stay round on any clip shape
+    vec2 vpx = vrRect().zw * u_resolution;
+    vec2 delta = (vrToLocal(v_texCoord) - 0.5) * vpx;
+    float dist = length(delta);
+    float maxR = length(vpx) * 0.5;
     float dampFactor = u_damping > 0.0 ? exp(-dist / maxR * u_damping * 3.0) : 1.0;
-    float wave = sin(dist * u_frequency * 0.05 - u_time * u_speed * 0.1) * u_amplitude * 0.3 / u_resolution.x * dampFactor;
+    float wave = sin(dist * u_frequency * 0.05 - u_time * u_speed * 0.1) * u_amplitude * 0.3 * dampFactor;
     vec2 dir = normalize(delta + 0.0001);
-    vec2 uv = clamp(v_texCoord + dir * wave, 0.0, 1.0);
+    vec2 uv = vrClamp(v_texCoord + dir * wave / u_resolution, u_resolution);
     vec3 result = texture(u_texture, uv).rgb;
     fragColor = vec4(mix(orig.rgb, result, u_opacity), 1.0);
 }`;
@@ -1113,7 +1244,9 @@ uniform float u_intensity;   // 0-1
 uniform float u_mode;        // 0=barrel,1=pincushion,2=fisheye,3=squeeze,4=mustache
 uniform float u_fringe;      // chromatic fringe amount 0-1
 uniform float u_opacity;
+uniform vec2 u_resolution;
 out vec4 fragColor;
+${VIDEO_RECT_GLSL}
 
 vec2 distort(vec2 uv, float k) {
     vec2 centered = uv - 0.5;
@@ -1144,21 +1277,23 @@ vec2 distort(vec2 uv, float k) {
 void main() {
     vec4 orig = texture(u_texture, v_texCoord);
     float k = u_intensity * 2.0;
+    // Bend around the video's centre, not the canvas's, and never sample the bars beside it
+    vec2 lv = vrToLocal(v_texCoord);
 
     if (u_fringe > 0.01) {
         // Chromatic fringe: offset R and B channels slightly
         float fk = u_fringe * 0.15;
-        vec2 uvR = distort(v_texCoord, k * (1.0 + fk));
-        vec2 uvG = distort(v_texCoord, k);
-        vec2 uvB = distort(v_texCoord, k * (1.0 - fk));
-        float r = texture(u_texture, clamp(uvR, 0.0, 1.0)).r;
-        float g = texture(u_texture, clamp(uvG, 0.0, 1.0)).g;
-        float b = texture(u_texture, clamp(uvB, 0.0, 1.0)).b;
+        vec2 uvR = vrToCanvas(distort(lv, k * (1.0 + fk)));
+        vec2 uvG = vrToCanvas(distort(lv, k));
+        vec2 uvB = vrToCanvas(distort(lv, k * (1.0 - fk)));
+        float r = texture(u_texture, vrClampInner(uvR, u_resolution)).r;
+        float g = texture(u_texture, vrClampInner(uvG, u_resolution)).g;
+        float b = texture(u_texture, vrClampInner(uvB, u_resolution)).b;
         vec3 result = vec3(r, g, b);
         fragColor = vec4(mix(orig.rgb, result, u_opacity), 1.0);
     } else {
-        vec2 uv = distort(v_texCoord, k);
-        vec4 result = texture(u_texture, clamp(uv, 0.0, 1.0));
+        vec2 uv = vrToCanvas(distort(lv, k));
+        vec4 result = texture(u_texture, vrClampInner(uv, u_resolution));
         fragColor = vec4(mix(orig.rgb, result.rgb, u_opacity), 1.0);
     }
 }`;
@@ -1326,6 +1461,325 @@ void main() {
     fragColor = vec4(mix(current.rgb, result, u_opacity), 1.0);
 }`;
 
+// ── Dots: a rotated grid of black dots on a white veil, bigger where the picture is darker ──
+// Same rule as the CPU version (hod-fx.js applyDots): the grid turns around the video's middle, each dot reads the
+// brightness under its centre, radius = scale * 0.45 * (1 - brightness), dots under 0.3 px are left out.
+const FRAG_DOTS = `#version 300 es
+precision highp float;
+in vec2 v_texCoord;
+uniform sampler2D u_texture;
+uniform vec2 u_resolution;
+uniform vec4 u_videoRect;     // video area: x, y (from the bottom), width, height, all 0..1
+uniform float u_scale;        // grid step in canvas pixels
+uniform float u_angle;        // radians
+uniform float u_veil;         // white veil 0..1 (Opacity)
+uniform float u_opacity;
+out vec4 fragColor;
+
+void main() {
+    vec4 orig = texture(u_texture, v_texCoord);
+    vec2 res = u_resolution;
+    // the part of the video on the canvas, in pixels from the top-left (as the CPU's visible bounds)
+    vec2 a = vec2(u_videoRect.x, 1.0 - u_videoRect.y - u_videoRect.w) * res;
+    vec2 b = a + u_videoRect.zw * res;
+    a = max(a, vec2(0.0)); b = min(b, res);
+    vec2 p = vec2(v_texCoord.x, 1.0 - v_texCoord.y) * res;
+    if (p.x < a.x || p.y < a.y || p.x > b.x || p.y > b.y) { fragColor = orig; return; }
+    vec2 c = (a + b) * 0.5;
+    float half_ = max(b.x - a.x, b.y - a.y) * 0.75;
+    float cs = cos(u_angle), sn = sin(u_angle);
+    vec2 d = p - c;
+    vec2 local = vec2(d.x * cs + d.y * sn, -d.x * sn + d.y * cs);
+    vec2 g = -half_ + floor((local + half_) / u_scale + 0.5) * u_scale;   // nearest dot centre on the grid
+    vec2 at = vec2(g.x * cs - g.y * sn, g.x * sn + g.y * cs) + c;          // ...on the canvas
+    vec2 texel = clamp(floor(at), vec2(0.0), res - 1.0) + 0.5;
+    vec3 under = texture(u_texture, vec2(texel.x / res.x, 1.0 - texel.y / res.y)).rgb;
+    float bri = dot(under, vec3(0.299, 0.587, 0.114));
+    float r = u_scale * 0.45 * (1.0 - bri);
+    float cover = r > 0.3 ? clamp(r - length(local - g) + 0.5, 0.0, 1.0) : 0.0;
+    vec3 col = mix(mix(orig.rgb, vec3(1.0), u_veil), vec3(0.0), cover);
+    fragColor = vec4(mix(orig.rgb, col, u_opacity), 1.0);
+}`;
+
+// ── Remaps: four blurs and four bends that only move pixels around ──────────────────────
+// One shader for Motion / Radial / Zoom / Circ Blur, Polar→Rect, Rect→Polar, Reed Glass and Elastic Grid
+// (u_mode 0-7), each the same maths as its CPU version in hod-fx.js, worked in canvas pixels from the top-left
+// of the visible video, reading whole pixels (rounded) as the CPU does. The blurs run every pixel, not 2x2 blocks.
+const FRAG_REMAP = `#version 300 es
+precision highp float;
+in vec2 v_texCoord;
+uniform sampler2D u_texture;
+uniform vec2 u_resolution;
+uniform vec4 u_videoRect;
+uniform float u_mode, u_a, u_b, u_c, u_d, u_time, u_opacity;
+out vec4 fragColor;
+const float TAU = 6.28318530718;
+vec2 S, E;   // visible video: first pixel, one past the last
+vec3 px(vec2 q) {               // the pixel at q (rounded), held inside the video
+    q = clamp(floor(q + 0.5), S, E - 1.0);
+    return texelFetch(u_texture, ivec2(q.x, u_resolution.y - 1.0 - q.y), 0).rgb;
+}
+float ch(vec2 q, int c) { return px(q)[c]; }
+void main() {
+    vec4 orig = texture(u_texture, v_texCoord);
+    vec2 res = u_resolution;
+    vec2 a = vec2(u_videoRect.x, 1.0 - u_videoRect.y - u_videoRect.w) * res;
+    S = floor(max(a, vec2(0.0)));
+    E = floor(min(a + u_videoRect.zw * res, res));
+    vec2 p = vec2(floor(v_texCoord.x * res.x), floor((1.0 - v_texCoord.y) * res.y));
+    if (p.x < S.x || p.y < S.y || p.x >= E.x || p.y >= E.y) { fragColor = orig; return; }
+    vec2 size = E - S, c = (S + E) * 0.5, d = p - c;
+    int mode = int(u_mode + 0.5);
+    vec3 col = orig.rgb;
+    if (mode <= 3) {                                    // the blurs: 8 samples
+        float dist = length(d), ang = atan(d.y, d.x);
+        vec3 sum = vec3(0.0);
+        for (int k = 0; k < 8; k++) {
+            float f = float(k) / 7.0 - 0.5;
+            vec2 q;
+            if (mode == 0) q = p + vec2(cos(u_b), sin(u_b)) * (f * u_a);                 // motion: along an angle
+            else if (mode == 1) { float a2 = ang + f * u_a * 0.01; q = c + dist * vec2(cos(a2), sin(a2)); }   // radial: around the middle
+            else if (mode == 2) q = c + d * (1.0 + f * u_a * 0.15);                        // zoom: toward the middle
+            else { float a2 = ang + f * u_a * 0.08; q = c + dist * vec2(cos(a2), sin(a2)); }                  // circ
+            sum += px(q);
+        }
+        col = sum / 8.0;
+    } else if (mode == 4) {                             // polar → rect
+        vec2 n = (p - S) / size;
+        float ang = n.x * TAU + u_a, r = n.y * min(size.x, size.y) * 0.5;
+        vec2 q = floor(c + r * vec2(cos(ang), sin(ang)) + 0.5);
+        col = (q.x >= S.x && q.x < E.x && q.y >= S.y && q.y < E.y) ? px(q) : vec3(0.0);
+    } else if (mode == 5) {                             // rect → polar
+        float ang = atan(d.y, d.x) - u_a;
+        if (ang < 0.0) ang += TAU;
+        col = px(vec2(S.x + ang / TAU * size.x, S.y + length(d) / (min(size.x, size.y) * 0.5) * size.y));
+    } else if (mode == 6) {                             // reed glass: u_a rib width, u_b distortion
+        float rib = mod(p.x - S.x, u_a) / u_a;
+        float off = floor(sin(rib * 3.14159265359) * u_b * 0.3 + 0.5);
+        if (u_c > 0.5) col = vec3(ch(vec2(p.x + off, p.y), 0), ch(vec2(p.x + floor(off * 0.7 + 0.5), p.y), 1), ch(vec2(p.x + floor(off * 0.4 + 0.5), p.y), 2));
+        else col = px(vec2(p.x + off, p.y));
+    } else {                                            // elastic grid: u_a size, u_b warp, u_c speed, u_d animated
+        vec2 n = (p - S) / size;
+        float t = u_d > 0.5 ? u_time * 1.2 * u_c : 0.0; // was frameCount * speed * 0.02: the same at 60 fps, now steady at any speed
+        float ox = sin(n.y * u_a * 0.7 + t) * cos(n.x * u_a * 0.5 + t * 0.7) * u_b;
+        float oy = cos(n.x * u_a * 0.6 + t * 1.1) * sin(n.y * u_a * 0.8 + t * 0.5) * u_b;
+        col = px(p + vec2(ox, oy));
+    }
+    fragColor = vec4(mix(orig.rgb, col, u_opacity), 1.0);
+}`;
+
+// ── Palette: every pixel to the nearest palette colour (straight distance), mixed by Intensity ──
+const FRAG_PALETTE = `#version 300 es
+precision highp float;
+in vec2 v_texCoord;
+uniform sampler2D u_texture;
+uniform vec2 u_resolution;
+uniform vec4 u_videoRect;
+uniform vec3 u_pal[18];
+uniform float u_palCount, u_intensity, u_opacity;
+out vec4 fragColor;
+void main() {
+    vec4 orig = texture(u_texture, v_texCoord);
+    vec2 rel = (v_texCoord - u_videoRect.xy) / u_videoRect.zw;
+    if (rel.x < 0.0 || rel.y < 0.0 || rel.x > 1.0 || rel.y > 1.0) { fragColor = orig; return; }
+    vec3 c = orig.rgb * 255.0, best = u_pal[0]; float bestD = 1e20;
+    for (int i = 0; i < 18; i++) {
+        if (i >= int(u_palCount + 0.5)) break;
+        vec3 d = c - u_pal[i]; float dist = dot(d, d);
+        if (dist < bestD) { bestD = dist; best = u_pal[i]; }
+    }
+    vec3 col = mix(orig.rgb, best / 255.0, u_intensity);
+    fragColor = vec4(mix(orig.rgb, col, u_opacity), 1.0);
+}`;
+
+// Shared by LED and Print Stamp: the visible video in canvas pixels from the top-left, and a few helpers.
+const GLSL_CANVAS_PX = `
+vec2 cpS, cpE;
+void canvasArea() {
+    vec2 a = vec2(u_videoRect.x, 1.0 - u_videoRect.y - u_videoRect.w) * u_resolution;
+    cpS = max(a, vec2(0.0)); cpE = min(a + u_videoRect.zw * u_resolution, u_resolution);
+}
+vec2 canvasPx() { return vec2(v_texCoord.x, 1.0 - v_texCoord.y) * u_resolution; }
+vec3 colorAt(vec2 q) {          // the pixel under canvas point q (floored), as the CPU reads pixels[]
+    q = clamp(floor(q), vec2(0.0), u_resolution - 1.0) + 0.5;
+    return texture(u_texture, vec2(q.x / u_resolution.x, 1.0 - q.y / u_resolution.y)).rgb;
+}
+float hash12(vec2 p) { vec3 p3 = fract(vec3(p.xyx) * 0.1031); p3 += dot(p3, p3.yzx + 33.33); return fract((p3.x + p3.y) * p3.z); }
+float erfa(float x) { float x2 = x * x, a = 0.147; return sign(x) * sqrt(1.0 - exp(-x2 * (1.27324 + a * x2) / (1.0 + a * x2))); }
+`;
+
+// ── LED screen: coloured cells on black, each the colour under its middle; glow = the canvas shadow blur ──
+// Same layout as the CPU version (hod-fx.js applyLED). The glow is a Gaussian (sigma = blur / 2, as canvas
+// shadows are) of each cell, and cells are laid over one another in the order the CPU drew them.
+const FRAG_LED = `#version 300 es
+precision highp float;
+in vec2 v_texCoord;
+uniform sampler2D u_texture;
+uniform vec2 u_resolution;
+uniform vec4 u_videoRect;
+uniform float u_cell, u_gap, u_blur, u_bright, u_circle, u_d, u_opacity;   // u_cell, u_gap, u_blur in CSS px; u_d = pixel density
+out vec4 fragColor;
+${GLSL_CANVAS_PX}
+float shapeCover(vec2 q, vec2 o, float cs) {        // 0..1 of the cell shape at q (CSS px), cell top-left o
+    if (u_circle > 0.5) return clamp(cs * 0.5 - length(q - o - cs * 0.5) + 0.5, 0.0, 1.0);
+    vec2 h = vec2(cs * 0.5), r = vec2(cs * 0.15), dq = abs(q - o - h) - (h - r);
+    float sd = length(max(dq, 0.0)) + min(max(dq.x, dq.y), 0.0) - r.x;
+    return clamp(0.5 - sd, 0.0, 1.0);
+}
+float glowCover(vec2 q, vec2 o, float cs, float sig) {   // the cell's shape blurred (rounded corners ignored)
+    if (sig <= 0.0) return 0.0;
+    float k = 1.0 / (sig * 1.41421356);
+    if (u_circle > 0.5) { float r = length(q - o - cs * 0.5); return clamp(0.5 * (1.0 - erfa((r - cs * 0.5) * k)), 0.0, 1.0); }
+    vec2 a = (o - q) * k, b = (o + cs - q) * k;
+    return 0.25 * (erfa(b.x) - erfa(a.x)) * (erfa(b.y) - erfa(a.y));
+}
+void main() {
+    vec4 orig = texture(u_texture, v_texCoord);
+    canvasArea();
+    vec2 P = canvasPx();
+    if (P.x < cpS.x || P.y < cpS.y || P.x >= cpE.x || P.y >= cpE.y) { fragColor = orig; return; }
+    vec2 q = P / u_d;                                // CSS px, like the CPU drawing
+    vec2 start = floor(cpS / u_d);
+    float step = u_cell + u_gap;
+    vec2 cell = floor((q - start) / step);
+    vec3 col = vec3(0.0);                            // black screen
+    float sig = u_blur * 0.5;
+    for (int dy = -1; dy <= 1; dy++) for (int dx = -1; dx <= 1; dx++) {
+        vec2 c = cell + vec2(dx, dy);
+        if (c.x < 0.0 || c.y < 0.0) continue;
+        vec2 o = start + c * step;
+        if (o.x >= cpE.x / u_d || o.y >= cpE.y / u_d) continue;
+        vec3 cc = min(floor(colorAt((o + u_cell * 0.5) * u_d) * 255.0 * u_bright + 0.5), 255.0) / 255.0;
+        float g = glowCover(q, o, u_cell, sig);
+        col = mix(col, cc, g);                       // its glow, then the cell itself, over what is there
+        col = mix(col, cc, shapeCover(q, o, u_cell));
+    }
+    fragColor = vec4(mix(orig.rgb, col, u_opacity), 1.0);
+}`;
+
+// ── Print stamp: dark ink dots on paper, smaller where the picture is lighter, with grain ──
+// Same rule as the CPU version (hod-fx.js applyPrintStamp): one dot per Dot size, radius (1 - contrasted
+// brightness) * 0.48 * size, dots under 0.3 px left out, each nudged up to Grain px, plus faint specks. The nudges
+// and specks change every frame, as they did.
+const FRAG_PRINTSTAMP = `#version 300 es
+precision highp float;
+in vec2 v_texCoord;
+uniform sampler2D u_texture;
+uniform vec2 u_resolution;
+uniform vec4 u_videoRect;
+uniform float u_size, u_contrast, u_grain, u_d, u_time, u_opacity;
+out vec4 fragColor;
+${GLSL_CANVAS_PX}
+void main() {
+    vec4 orig = texture(u_texture, v_texCoord);
+    canvasArea();
+    vec2 P = canvasPx();
+    if (P.x < cpS.x || P.y < cpS.y || P.x >= cpE.x || P.y >= cpE.y) { fragColor = orig; return; }
+    vec2 q = P / u_d, start = cpS / u_d;
+    float frame = floor(u_time * 60.0);
+    vec3 paper = vec3(245.0, 240.0, 230.0) / 255.0, ink = vec3(20.0, 15.0, 10.0) / 255.0;
+    vec3 col = paper;
+    vec2 cell = floor((q - start) / u_size);
+    for (int dy = -1; dy <= 1; dy++) for (int dx = -1; dx <= 1; dx++) {
+        vec2 c = cell + vec2(dx, dy);
+        vec2 mid = start + (c + 0.5) * u_size;
+        if (c.x < 0.0 || c.y < 0.0 || mid.x - u_size * 0.5 >= cpE.x / u_d || mid.y - u_size * 0.5 >= cpE.y / u_d) continue;
+        float bri = dot(colorAt(mid * u_d), vec3(0.299, 0.587, 0.114));
+        bri = clamp(0.5 + (bri - 0.5) * u_contrast, 0.0, 1.0);
+        float r = (1.0 - bri) * u_size * 0.48;
+        if (r < 0.3) continue;
+        vec2 j = u_grain > 0.0 ? (vec2(hash12(c + frame * 1.31), hash12(c.yx + frame * 2.17)) - 0.5) * u_grain * 2.0 : vec2(0.0);
+        col = mix(col, ink, clamp(r - length(q - mid - j) + 0.5, 0.0, 1.0));
+    }
+    // specks: about min(200, grain * 500) a frame over the video, each up to 30 * grain / 255 dark
+    if (u_grain > 0.0) {
+        vec2 area = (cpE - cpS) / u_d;
+        float chance = min(200.0, floor(u_grain * 500.0 + 0.5)) / max(1.0, area.x * area.y);
+        vec2 at = floor(q);
+        if (hash12(at + frame * 7.7) < chance) col = mix(col, vec3(0.0), hash12(at.yx + frame * 3.3) * 30.0 * u_grain / 255.0);
+    }
+    fragColor = vec4(mix(orig.rgb, col, u_opacity), 1.0);
+}`;
+
+// ── Xerox / Grunge / Y2K Blue: one-pixel-at-a-time looks with fresh grain each frame (u_mode 0, 1, 2) ──
+// Same maths as hod-fx.js applyXerox / applyGrunge / applyY2KBlue; Math.random() becomes a hash of the pixel and frame.
+const FRAG_TONE = `#version 300 es
+precision highp float;
+in vec2 v_texCoord;
+uniform sampler2D u_texture;
+uniform vec2 u_resolution;
+uniform vec4 u_videoRect;
+uniform float u_mode, u_a, u_b, u_c, u_time, u_opacity;
+uniform vec3 u_tint;
+out vec4 fragColor;
+float rnd(vec2 p, float k) { vec3 p3 = fract(vec3(p.xyx + k * 17.13) * 0.1031); p3 += dot(p3, p3.yzx + 33.33); return fract((p3.x + p3.y) * p3.z); }
+void main() {
+    vec4 orig = texture(u_texture, v_texCoord);
+    vec2 rel = (v_texCoord - u_videoRect.xy) / u_videoRect.zw;
+    if (rel.x < 0.0 || rel.y < 0.0 || rel.x > 1.0 || rel.y > 1.0) { fragColor = orig; return; }
+    vec3 c = orig.rgb * 255.0;
+    vec2 p = floor(v_texCoord * u_resolution);
+    float f = floor(u_time * 60.0);
+    float lum = dot(c, vec3(0.299, 0.587, 0.114));
+    int mode = int(u_mode + 0.5);
+    vec3 col;
+    if (mode == 0) {                                   // xerox: u_a contrast, u_b noise, u_c darkness (0..1)
+        float th = 128.0 - (u_a - 0.5) * 80.0 + u_c * 40.0;
+        if (u_b > 0.0) lum += (rnd(p, f) - 0.5) * u_b * 60.0;
+        float v = lum > th ? 255.0 : 0.0;
+        if (u_b > 0.0 && v == 255.0) v -= rnd(p, f + 0.5) * u_b * 20.0;
+        col = vec3(clamp(floor(v + 0.5), 0.0, 255.0));
+    } else if (mode == 1) {                            // grunge: u_a levels, u_b grain, u_tint
+        float st = 255.0 / (u_a - 1.0);
+        lum = floor(lum / st + 0.5) * st;
+        if (u_b > 0.0) lum += (rnd(p, f) - 0.5) * u_b * 80.0;
+        col = floor(u_tint * clamp(lum, 0.0, 255.0) / 255.0 + 0.5);
+    } else {                                           // y2k blue: u_a shift, u_b glow, u_c grain
+        vec3 t = vec3(lum * (1.0 - u_a * 0.7), lum * (1.0 - u_a * 0.3), min(255.0, lum + u_a * 80.0));
+        if (u_b > 0.0 && lum > 150.0) { float gf = (lum - 150.0) / 105.0 * u_b; t += (255.0 - t) * gf * vec3(0.3, 0.5, 0.7); }
+        if (u_c > 0.0) t += (rnd(p, f) - 0.5) * u_c * 40.0;
+        col = clamp(floor(t + 0.5), 0.0, 255.0);
+    }
+    fragColor = vec4(mix(orig.rgb, col / 255.0, u_opacity), 1.0);
+}`;
+
+// ── Jitter: blocks pulled from a little way off: 'random' (new every frame), 'shake' (waving) or 'perlin' (drifting) ──
+// Same as hod-fx.js applyJitter; perlin uses a noise built like p5's (below), with the same scale and strength.
+const FRAG_JITTER = `#version 300 es
+precision highp float;
+in vec2 v_texCoord;
+uniform sampler2D u_texture;
+uniform vec2 u_resolution;
+uniform vec4 u_videoRect;
+uniform float u_off, u_block, u_mode, u_time, u_opacity;   // u_off, u_block in canvas px; u_mode 0 random, 1 shake, 2 perlin
+out vec4 fragColor;
+float rnd(vec2 p, float k) { vec3 p3 = fract(vec3(p.xyx + k * 17.13) * 0.1031); p3 += dot(p3, p3.yzx + 33.33); return fract((p3.x + p3.y) * p3.z); }
+float h3(vec3 p) { p = fract(p * 0.1031); p += dot(p, p.zyx + 31.32); return fract((p.x + p.y) * p.z); }
+// p5's noise(): value noise on a lattice, cosine-eased, 4 layers each half as strong (p5 reseeds it on every load,
+// so only its character matters, not its exact pattern)
+float vnoise(vec3 x) {
+    vec3 i = floor(x), f = 0.5 * (1.0 - cos(fract(x) * 3.14159265359));
+    return mix(mix(mix(h3(i), h3(i + vec3(1,0,0)), f.x), mix(h3(i + vec3(0,1,0)), h3(i + vec3(1,1,0)), f.x), f.y),
+               mix(mix(h3(i + vec3(0,0,1)), h3(i + vec3(1,0,1)), f.x), mix(h3(i + vec3(0,1,1)), h3(i + vec3(1,1,1)), f.x), f.y), f.z);
+}
+float pnoise(vec3 x) { float r = 0.0, a = 0.5; for (int k = 0; k < 4; k++) { r += a * vnoise(x); x *= 2.0; a *= 0.5; } return r; }
+void main() {
+    vec4 orig = texture(u_texture, v_texCoord);
+    vec2 res = u_resolution;
+    vec2 a = vec2(u_videoRect.x, 1.0 - u_videoRect.y - u_videoRect.w) * res;
+    vec2 S = floor(max(a, vec2(0.0))), E = floor(min(a + u_videoRect.zw * res, res));
+    vec2 p = vec2(floor(v_texCoord.x * res.x), floor((1.0 - v_texCoord.y) * res.y));
+    if (p.x < S.x || p.y < S.y || p.x >= E.x || p.y >= E.y) { fragColor = orig; return; }
+    vec2 b = S + floor((p - S) / u_block) * u_block;   // the block's top-left
+    vec2 o;
+    if (u_mode > 1.5) { float t = u_time * 3.0; vec2 n = b * 0.02; o = floor((vec2(pnoise(vec3(n, t)), pnoise(vec3(n + 100.0, t))) - 0.5) * u_off * 4.0 + 0.5); }
+    else if (u_mode > 0.5) { float t = u_time * 3.0; o = floor(vec2(sin(t * 7.0 + b.y * 0.01) * u_off, cos(t * 5.0 + b.x * 0.01) * u_off * 0.3) + 0.5); }
+    else { float f = floor(u_time * 60.0); o = floor((vec2(rnd(b, f), rnd(b.yx, f + 0.5)) - 0.5) * u_off * 2.0 + 0.5); }
+    vec2 q = clamp(b + o, S, E - 1.0);
+    vec3 col = texelFetch(u_texture, ivec2(q.x, res.y - 1.0 - q.y), 0).rgb;
+    fragColor = vec4(mix(orig.rgb, col, u_opacity), 1.0);
+}`;
+
 // ── GPU Pixel Sort shader ────────────────────────────────────
 const FRAG_PXSORT_GPU = `#version 300 es
 precision highp float;
@@ -1377,15 +1831,22 @@ uniform sampler2D u_texture;
 uniform float u_segments;
 uniform float u_rotation;
 uniform float u_opacity;
+uniform vec2 u_resolution;
 out vec4 fragColor;
+${VIDEO_RECT_GLSL}
 void main() {
-    vec2 uv = v_texCoord - 0.5;
-    float angle = atan(uv.y, uv.x) + u_rotation;
-    float r = length(uv);
+    // Mirror around the video's centre in pixels (true angles on any clip shape)
+    vec2 vpx = vrRect().zw * u_resolution;
+    vec2 p = (vrToLocal(v_texCoord) - 0.5) * vpx;
+    float angle = atan(p.y, p.x) + u_rotation;
+    float r = length(p);
     float segAngle = 6.28318530718 / max(u_segments, 2.0);
     angle = mod(angle + segAngle * 100.0, segAngle);
     if (angle > segAngle * 0.5) angle = segAngle - angle;
-    vec2 kaleidUV = clamp(vec2(cos(angle), sin(angle)) * r + 0.5, 0.0, 1.0);
+    // Points that land past the video's edge fold back in like a mirror, so the corners never go black
+    vec2 l = vec2(cos(angle), sin(angle)) * r / vpx + 0.5;
+    l = 1.0 - abs(mod(l, 2.0) - 1.0);
+    vec2 kaleidUV = vrClamp(vrToCanvas(l), u_resolution);
     vec4 orig = texture(u_texture, v_texCoord);
     vec4 kaleid = texture(u_texture, kaleidUV);
     fragColor = mix(orig, kaleid, u_opacity);
@@ -1436,6 +1897,93 @@ void main() {
 }`;
 
 // ── Time Warp Scan shader ────────────────────────────────────
+// Time Displacement, adapted from Kevin Raymond's slit_scan and the H.O.D. tester.
+/*
+MIT License
+
+Copyright (c) 2026 Kevin Raymond
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+*/
+const FRAG_DELAY = `#version 300 es
+precision highp float;
+precision highp sampler2DArray;
+in vec2 v_texCoord;
+out vec4 fragColor;
+uniform sampler2D u_texture;
+uniform sampler2DArray u_frames;
+uniform vec2 u_ages[32], u_resolution;
+uniform int u_count;
+uniform float u_opacity, u_history, u_depth, u_split, u_clock, u_direction, u_map;
+${VIDEO_RECT_GLSL}
+
+vec3 past(vec2 uv, float age) {
+    if (age <= 0.0) return texture(u_texture, uv).rgb;
+    int lo = 0, hi = u_count - 1;
+    for (int i = 0; i < 5; ++i) {
+        int mid = (lo + hi) / 2;
+        if (u_ages[mid].x < age) lo = mid + 1;
+        else hi = mid;
+    }
+    vec2 b = u_ages[lo];
+    // Stay inside the small saved frame, or its soft edge mixes in the black bars.
+    vec2 saved = vrToCanvas(clamp(vrToLocal(uv),.0042,.9958));
+    vec3 older = texture(u_frames, vec3(saved,b.y)).rgb;
+    if (age >= b.x) return older;
+    vec2 a = lo == 0 ? vec2(0.) : u_ages[lo-1];
+    vec3 newer = lo == 0 ? texture(u_texture,uv).rgb : texture(u_frames,vec3(saved,a.y)).rgb;
+    return mix(newer,older,(age-a.x)/max(.000001,b.x-a.x));
+}
+vec2 mapped(vec2 p) {
+    p = 1. - abs(mod(p,2.)-1.);
+    if (u_direction > .5) p = p.yx;
+    return vrClamp(vrToCanvas(vec2(p.x,1.-p.y)),u_resolution);
+}
+void main() {
+    vec4 live = texture(u_texture,v_texCoord);
+    if (u_history <= 0. || u_ages[u_count-1].x <= 0.) { fragColor = live; return; }
+    vec2 p = vrToLocal(v_texCoord);
+    p.y = 1.-p.y;
+    if (u_direction > .5) p = p.yx;
+    float age = p.x;
+    vec2 uv = v_texCoord;
+    float blueAge;
+    if (u_map == 1.) {
+        age += sin(6.2831853*p.y+3.*p.x)*p.x*(1.-p.x)*u_depth;
+    } else if (u_map == 2.) {
+        age = length(p-.5)*1.41421356;
+    } else if (u_map == 3.) {
+        float x = (p.x-.5)*384./216., y = p.y-.5;
+        float r = clamp(4.+(.6+3.2*u_depth)*(sin(4.2*x-2.1*u_clock+1.8*y)+.65*cos(5.*y+1.5*u_clock)),0.,7.99);
+        uv = mapped(p+vec2(16.*sin(1.8*r)/384.,6.*cos(1.5*r)/216.));
+        age = r/8.;
+    }
+    age = clamp(age,0.,1.);
+    vec3 colour = past(uv,age*u_history);
+    if (u_split > 0.) {
+        blueAge = u_map == 3. ? (floor(age*8.)+1.)/8. : age;
+        float blue = past(mapped(p+vec2(u_split*27./384.,0.)),blueAge*u_history).b;
+        colour.b = mix(colour.b,blue,min(.5,u_split));
+    }
+    fragColor = vec4(mix(live.rgb,colour,u_opacity),live.a);
+}`;
+
 const FRAG_TIMEWARP = `#version 300 es
 precision highp float;
 in vec2 v_texCoord;
@@ -1542,11 +2090,14 @@ const BLEND_EXCLUSION = 7;
 // ShaderFX Pipeline Class
 // ═══════════════════════════════════════════════════════════════
 
+const MOTION_CARRY = ['fade','held','value','phase','eased','box','rows','travel','spin','angle','levels','shown'];
+
 class ShaderFXPipeline {
     constructor() {
         this.gl = null;
         this.glCanvas = null;
         this.quadVAO = null;
+        this._videoRect = new Float32Array([0, 0, 1, 1]);
         this.quadVBO = null;
         this.sourceTexture = null;
         this.framebuffers = [null, null];
@@ -1592,6 +2143,12 @@ class ShaderFXPipeline {
         this.glCanvas.addEventListener('webglcontextlost', (e) => {
             e.preventDefault();
             this.ready = false;
+            this.clearDelay();
+            this.dropPerson();
+            this._persistFBOs.clear();
+            this._historyFBO = this._historyTexture = this._blendProgram = null;
+            this.programs.clear();
+            for (const name of Object.keys(SHADER_EFFECT_REGISTRY)) delete SHADER_EFFECT_REGISTRY[name];
             console.warn('[ShaderFX] Context lost');
         });
         this.glCanvas.addEventListener('webglcontextrestored', () => {
@@ -1601,6 +2158,7 @@ class ShaderFXPipeline {
             this.sourceTexture = this._createTexture();
             this._initFramebuffers();
             this._initHistoryFBO();
+            _asciiAtlas = null; // its texture died with the old context: draw the characters again
             this.registerEffect('passthrough', VERT_PASSTHROUGH, FRAG_PASSTHROUGH);
             this.ready = true;
             // Re-register effects on restore
@@ -1687,6 +2245,12 @@ class ShaderFXPipeline {
     _compileShader(type, source) {
         const gl = this.gl;
         const shader = gl.createShader(type);
+        // flash-safe mode: random patterns that re-roll with time (glitch, noise, ntsc...) get a cap on
+        // how often they may re-roll. u_reseedMax 0 means no cap, so passes that never set it are unchanged.
+        if (type === gl.FRAGMENT_SHADER && /floor\(u_time \* /.test(source)) {
+            source = source.replace(/floor\(u_time \* ([^)]+)\)/g, 'floor(u_time * (u_reseedMax > 0.0 ? min($1, u_reseedMax) : $1))');
+            source = source.replace(/(precision [a-z]+ float;)/, '$1\nuniform float u_reseedMax;');
+        }
         gl.shaderSource(shader, source);
         gl.compileShader(shader);
         if (!gl.getShaderParameter(shader, gl.COMPILE_STATUS)) {
@@ -1732,7 +2296,7 @@ class ShaderFXPipeline {
             };
         }
         this.programs.set(name, { program, uniforms });
-        this.effectOpacity.set(name, 1.0);
+        if (!this.effectOpacity.has(name)) this.effectOpacity.set(name, 1.0);
         console.log('[ShaderFX] Registered:', name, '(' + n + ' uniforms)');
         return true;
     }
@@ -1756,6 +2320,12 @@ class ShaderFXPipeline {
         }
     }
 
+    // An extra picture an effect reads besides the video (ASCII's characters). Bound from texture unit 1 up.
+    setTexture(effectName, uniformName, texture) {
+        const entry = this.programs.get(effectName);
+        if (entry) (entry.textures || (entry.textures = {}))[uniformName] = texture;
+    }
+
     setEffectChain(effectNames) {
         this.effectChain = effectNames.filter(n => this.programs.has(n));
     }
@@ -1768,10 +2338,10 @@ class ShaderFXPipeline {
         this.effectBlendMode.set(name, mode);
     }
 
-    _renderPass(entry, inputTexture, targetFBO, opacity) {
+    _renderPass(entry, inputTexture, targetFBO, opacity, w = this.width, h = this.height) {
         const gl = this.gl;
         gl.bindFramebuffer(gl.FRAMEBUFFER, targetFBO);
-        gl.viewport(0, 0, this.width, this.height);
+        gl.viewport(0, 0, w, h);
         gl.useProgram(entry.program);
         gl.activeTexture(gl.TEXTURE0);
         gl.bindTexture(gl.TEXTURE_2D, inputTexture);
@@ -1779,13 +2349,42 @@ class ShaderFXPipeline {
             gl.uniform1i(entry.uniforms['u_texture'].location, 0);
         if (entry.uniforms['u_resolution'])
             gl.uniform2f(entry.uniforms['u_resolution'].location, this.width, this.height);
+        if (entry.uniforms['u_videoRect'])
+            gl.uniform4fv(entry.uniforms['u_videoRect'].location, this._videoRect);
         if (entry.uniforms['u_time'])
             gl.uniform1f(entry.uniforms['u_time'].location, performance.now() / 1000.0);
         if (entry.uniforms['u_opacity'])
             gl.uniform1f(entry.uniforms['u_opacity'].location, opacity);
+        if (entry.uniforms['u_reseedMax'])
+            gl.uniform1f(entry.uniforms['u_reseedMax'].location, window.HODFlashSafe ? HODFlashSafe.reseedMax() : 0);
+        if (entry.textures) {
+            let unit = 1;
+            for (const name in entry.textures) {
+                if (!entry.uniforms[name] || !entry.textures[name]) continue;
+                gl.activeTexture(gl.TEXTURE0 + unit);
+                gl.bindTexture(gl.TEXTURE_2D, entry.textures[name]);
+                gl.uniform1i(entry.uniforms[name].location, unit++);
+            }
+            gl.activeTexture(gl.TEXTURE0);
+        }
         gl.bindVertexArray(this.quadVAO);
         gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
         gl.bindVertexArray(null);
+    }
+
+    // Keep the rendered pixels on the GPU. The current write buffer is
+    // always distinct from the input, even for the last pass in a stack.
+    // Reuse the real result as history instead of sampling the prior layer.
+    _commitHistory(targetFBO, historyFBO) {
+        const gl = this.gl;
+        gl.bindFramebuffer(gl.READ_FRAMEBUFFER, this.framebuffers[this._pingPongIdx]);
+        for (const destination of targetFBO ? [historyFBO] : [historyFBO, null]) {
+            gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, destination);
+            gl.blitFramebuffer(0, 0, this.width, this.height, 0, 0, this.width, this.height,
+                gl.COLOR_BUFFER_BIT, gl.NEAREST);
+        }
+        gl.bindFramebuffer(gl.FRAMEBUFFER, targetFBO);
+        gl.activeTexture(gl.TEXTURE0);
     }
 
     _renderDatamosh(inputTexture, targetFBO, opacity) {
@@ -1811,7 +2410,7 @@ class ShaderFXPipeline {
         }
 
         // Render datamosh: current (TEXTURE0) + history (TEXTURE1)
-        gl.bindFramebuffer(gl.FRAMEBUFFER, targetFBO);
+        gl.bindFramebuffer(gl.FRAMEBUFFER, targetFBO || this.framebuffers[this._pingPongIdx]);
         gl.viewport(0, 0, this.width, this.height);
         gl.useProgram(entry.program);
 
@@ -1827,49 +2426,11 @@ class ShaderFXPipeline {
         if (entry.uniforms['u_time']) gl.uniform1f(entry.uniforms['u_time'].location, performance.now() / 1000.0);
         if (entry.uniforms['u_opacity']) gl.uniform1f(entry.uniforms['u_opacity'].location, opacity);
 
-        // Sync datamosh params
-        if (SHADER_EFFECT_REGISTRY['datamosh']) SHADER_EFFECT_REGISTRY['datamosh'].sync();
-
         gl.bindVertexArray(this.quadVAO);
         gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
         gl.bindVertexArray(null);
 
-        // Write-back: copy result to history FBO for next frame
-        // Read from targetFBO's texture (or from screen if targetFBO is null)
-        const resultTexture = targetFBO ? this.fbTextures[this._pingPongIdx] : null;
-        if (resultTexture) {
-            const pt = this.programs.get('passthrough');
-            if (pt) {
-                gl.bindFramebuffer(gl.FRAMEBUFFER, this._historyFBO);
-                gl.viewport(0, 0, this.width, this.height);
-                gl.useProgram(pt.program);
-                gl.activeTexture(gl.TEXTURE0);
-                gl.bindTexture(gl.TEXTURE_2D, resultTexture);
-                if (pt.uniforms['u_texture']) gl.uniform1i(pt.uniforms['u_texture'].location, 0);
-                gl.bindVertexArray(this.quadVAO);
-                gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
-                gl.bindVertexArray(null);
-            }
-        } else {
-            // Last in chain — read back from canvas via readPixels + texImage2D
-            // More efficient: just copy the input blended result before final output
-            // For simplicity, copy input (pre-datamosh) as approximation for history
-            const pt = this.programs.get('passthrough');
-            if (pt) {
-                gl.bindFramebuffer(gl.FRAMEBUFFER, this._historyFBO);
-                gl.viewport(0, 0, this.width, this.height);
-                gl.useProgram(pt.program);
-                gl.activeTexture(gl.TEXTURE0);
-                gl.bindTexture(gl.TEXTURE_2D, inputTexture);
-                if (pt.uniforms['u_texture']) gl.uniform1i(pt.uniforms['u_texture'].location, 0);
-                gl.bindVertexArray(this.quadVAO);
-                gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
-                gl.bindVertexArray(null);
-            }
-        }
-
-        // Reset active texture to TEXTURE0
-        gl.activeTexture(gl.TEXTURE0);
+        this._commitHistory(targetFBO, this._historyFBO);
     }
 
     // ── Generic persistent FBO for feedback/timewarp/freeze ──
@@ -1912,18 +2473,7 @@ class ShaderFXPipeline {
             persist.valid = true;
         }
 
-        // When rendering to screen (targetFBO=null), render to a temp FBO first
-        // so we can write-back the actual result to the persistent FBO
-        const renderToScreen = !targetFBO;
-        let renderTarget = targetFBO;
-        if (renderToScreen) {
-            // Use the opposite ping-pong FBO as a temp target
-            const tempIdx = 1 - this._pingPongIdx;
-            renderTarget = this.framebuffers[tempIdx];
-        }
-
-        // Render: current (TEXTURE0) + history (TEXTURE1)
-        gl.bindFramebuffer(gl.FRAMEBUFFER, renderTarget);
+        gl.bindFramebuffer(gl.FRAMEBUFFER, targetFBO || this.framebuffers[this._pingPongIdx]);
         gl.viewport(0, 0, this.width, this.height);
         gl.useProgram(entry.program);
 
@@ -1939,48 +2489,178 @@ class ShaderFXPipeline {
         if (entry.uniforms['u_time']) gl.uniform1f(entry.uniforms['u_time'].location, performance.now() / 1000.0);
         if (entry.uniforms['u_opacity']) gl.uniform1f(entry.uniforms['u_opacity'].location, opacity);
 
-        // Sync effect-specific params
-        if (SHADER_EFFECT_REGISTRY[effectName]) SHADER_EFFECT_REGISTRY[effectName].sync();
-
+        // The caller already synced the uniforms. A second sync advances
+        // Freeze twice in one draw and can skip its capture frame entirely.
         gl.bindVertexArray(this.quadVAO);
         gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
         gl.bindVertexArray(null);
-
-        // Write-back: copy actual result to persistent FBO for next frame
-        const tempIdx = renderToScreen ? (1 - this._pingPongIdx) : this._pingPongIdx;
-        const resultTexture = this.fbTextures[tempIdx];
-        const pt = this.programs.get('passthrough');
-        if (pt) {
-            gl.bindFramebuffer(gl.FRAMEBUFFER, persist.fbo);
-            gl.viewport(0, 0, this.width, this.height);
-            gl.useProgram(pt.program);
-            gl.activeTexture(gl.TEXTURE0);
-            gl.bindTexture(gl.TEXTURE_2D, resultTexture);
-            if (pt.uniforms['u_texture']) gl.uniform1i(pt.uniforms['u_texture'].location, 0);
-            gl.bindVertexArray(this.quadVAO);
-            gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
-            gl.bindVertexArray(null);
-        }
-
-        // If rendering to screen, blit the temp FBO result to screen now
-        if (renderToScreen) {
-            gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-            gl.viewport(0, 0, this.width, this.height);
-            if (pt) {
-                gl.useProgram(pt.program);
-                gl.activeTexture(gl.TEXTURE0);
-                gl.bindTexture(gl.TEXTURE_2D, resultTexture);
-                if (pt.uniforms['u_texture']) gl.uniform1i(pt.uniforms['u_texture'].location, 0);
-                gl.bindVertexArray(this.quadVAO);
-                gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
-                gl.bindVertexArray(null);
-            }
-        }
-
-        gl.activeTexture(gl.TEXTURE0);
+        this._commitHistory(targetFBO, persist.fbo);
     }
 
-    process(sourceCanvas) {
+    // The video's place in the canvas as texture coords [x, y-from-bottom, w, h] (the source is uploaded
+    // flipped, so y counts up from the bottom). Whole canvas when there is no video yet.
+    _computeVideoRect() {
+        const full = new Float32Array([0, 0, 1, 1]);
+        if (typeof videoX === 'undefined' || typeof width === 'undefined' || !(videoW > 0) || !(videoH > 0) || !(width > 0) || !(height > 0)) return full;
+        return new Float32Array([videoX / width, 1 - (videoY + videoH) / height, videoW / width, videoH / height]);
+    }
+
+    clearMotion() {
+        // Saved pictures go. How far each effect is faded in, and where it had moved to, carries over,
+        // so a looping clip never drops its effects and fades them back in every time round.
+        if (this.motion?.size) this.carried = new Map([...this.motion].map(([id,layer]) =>
+            [id,Object.fromEntries(MOTION_CARRY.filter(k => layer[k] !== undefined).map(k => [k,layer[k]]))]));
+        for (const layer of this.motion?.values() || []) layer.dispose();
+        this.motion = new Map();
+    }
+
+    // A new source starts by finding its own person.
+    dropPerson() {
+        this.personLayer?.dispose();
+        this.personLayer = null;
+    }
+
+    clearDelay() {
+        this.clearMotion();
+        for (const ring of this.delays || []) ring.dispose();
+        this.delays = [];
+        this.clock?.reset();
+        this.stamp = null;
+        this.clean = false;
+    }
+
+    beginFrame(video, camera, crop, cleanInput) {
+        this.delayWarning = '';
+        this.clock ||= new SourceClock();
+        this.delays ||= [];
+        // A bypass or disconnected node cannot bring back an earlier shot.
+        while (this.delays.length > (this.passes || 0)) this.delays.pop().dispose();
+        this.passes = 0;
+        this.clean = false;
+        const prev = this.stamp;
+        const cropChanged = crop !== this.clock.crop;
+        if (video !== this.clock.video || video.currentSrc !== this.clock.url ||
+            video.srcObject !== this.clock.stream) { this.clearDelay(); this.dropPerson(); }
+        this.stamp = this.clock.read(video, camera, crop);
+        // Reuse storage during smooth zoom. No layer from the old crop is addressable.
+        if (cropChanged || this.stamp == null || this.stamp < prev) {
+            this.clearMotion();
+            for (const ring of this.delays) ring.times.length = 0;
+        }
+        if (!cleanInput || this.stamp == null || !this.ready || !this.enabled) return;
+        // With no upstream nodes the source can be saved before any effects.
+        const ring = this.delayRing(0, 'source');
+        this.clean = true;
+        if (!ring.texture) return;
+        if (ring.due(this.stamp)) {
+            const gl = this.gl;
+            gl.activeTexture(gl.TEXTURE0);
+            gl.bindTexture(gl.TEXTURE_2D, this.sourceTexture);
+            gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, true);
+            gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, p5Canvas);
+            gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
+            ring.capture(this.stamp, this.sourceTexture, this.width, this.height);
+        }
+    }
+
+    prepareMotion(ids) {
+        if (!this.ready || !this.enabled || this.stamp == null) return;
+        this.motion ||= new Map();
+        let usesPerson = false;
+        for (const id of new Set([...ids,...this.motion.keys()])) {
+            const layer = this.motion.get(id) || Object.assign(new MotionLayer(this,id),this.carried?.get(id));
+            if (id === 'outline' && layer.last == null) layer.fade = this.inkFade || 0;
+            const dt = layer.last == null ? 0 : Math.min(.1,Math.max(0,this.stamp-layer.last));
+            layer.last = this.stamp;
+            // Ease only the effect mix. Quick reversals stay near the live picture.
+            // A paper change can cover the whole image. Wait for a steady
+            // request before raising ink, so repeat taps cannot pulse it.
+            const on = ids.includes(id);
+            const study = typeof BODY_EFFECTS !== 'undefined' && BODY_EFFECTS[id];
+            const hold = id === 'outline' || study;
+            if (hold) layer.held = on ? (layer.held || 0) + dt : 0;
+            const rise = hold && layer.held < .36 ? 0 : .8;
+            layer.fade = Math.min(1,Math.max(0,(layer.fade || 0) + dt*(on ? rise : -1.2)));
+            if (this.clock.video?.paused) layer.fade = ids.includes(id) ? 1 : 0;
+            if (id === 'outline') this.inkFade = layer.fade;
+            layer.amount = layer.fade*layer.fade*(3-2*layer.fade);
+            if (!ids.includes(id) && (!layer.amount || activeEffects.has(id) || HODPatch.isActive())) {
+                if (id === 'outline') this.inkFade = 0;
+                layer.dispose();
+                this.motion.delete(id);
+                continue;
+            }
+            this.motion.set(id,layer);
+            try {
+                if (!this.programs.has(id) || (id !== 'outline' && !this.programs.has('_motionMix')))
+                    throw Error('Shader unavailable');
+                if (id === 'feedback' || study?.person?.()) {
+                    usesPerson = true;
+                    const person = this.personLayer ||= new MotionLayer(this,'person');
+                    person.samplePerson();
+                    layer.mask = study && person.smooth || person.mask;
+                    layer.present = person.present;
+                    layer.maskStamp = person.maskStamp;
+                }
+                if (id === 'datamosh') layer.analyse();
+            } catch (_) { this.motionFailure(id); }
+        }
+        this.carried = null;
+        if (!usesPerson) this.dropPerson();
+    }
+
+    motionFailure(id) {
+        this.motion.get(id)?.dispose();
+        this.motion.delete(id);
+        this.delayWarning = FX_UI_CONFIG[id].label + ' bypassed. GPU resources unavailable.';
+    }
+
+    delayRing(index, key) {
+        let ring = this.delays[index];
+        if (!ring || ring.key !== key) {
+            ring?.dispose();
+            ring = this.delays[index] = new FrameHistory(this.gl, this.width, this.height);
+            ring.key = key;
+        }
+        return ring;
+    }
+
+    delayPass(input, key) {
+        const entry = this.programs.get('_delay');
+        if (this.stamp == null) return this.programs.get('passthrough');
+        const index = this.passes++;
+        if (!entry || index >= 2) {
+            this.delayWarning = index >= 2 ? 'Only two Delay layers fit. Extra Delay bypassed.' : 'Delay bypassed. Shader unavailable.';
+            return this.programs.get('passthrough');
+        }
+        const clean = this.clean && index === 0;
+        const ring = this.delayRing(index, clean ? 'source' : key);
+        if (!ring.texture) {
+            this.delayWarning = 'Delay bypassed. Insufficient GPU memory.';
+            return this.programs.get('passthrough');
+        }
+        if (ring.reduced) this.delayWarning = 'Delay is using lower resolution to fit GPU memory.';
+        if (!clean) ring.capture(this.stamp, input, this.width, this.height);
+        ring.bind(entry, this.stamp);
+        // Rate-limit geometry from any controller in source seconds.
+        const dt = Math.min(.1, Math.max(0, this.stamp - ring.lastTime));
+        const target = timewarpDepth / 100;
+        // Time Delta bends the picture hardest, so music may move it only gently or small areas flicker.
+        const rate = timewarpMap === 'delta' ? .6 : 2;
+        ring.depth = ring.lastTime == null || this.stamp < ring.lastTime ? target :
+            Math.max(ring.depth - dt*rate, Math.min(ring.depth + dt*rate, target));
+        ring.lastTime = this.stamp;
+        this.setUniform('_delay','u_depth',ring.depth);
+        this.setUniform('_delay','u_history',timewarpHistory);
+        this.setUniform('_delay','u_split',timewarpSplit / 100);
+        this.setUniform('_delay','u_direction',timewarpDir === 'vertical' ? 1 : 0);
+        this.setUniform('_delay','u_map',['straight','wave','radial','delta'].indexOf(timewarpMap));
+        // A fifth of the prototype's speed: faster ripples made over two big brightness changes a second.
+        this.setUniform('_delay','u_clock',this.stamp * .2);
+        return entry;
+    }
+
+    process(sourceCanvas, upstream = 'stack') {
         if (!this.ready || !this.enabled) return;
         const gl = this.gl;
         const chain = this.effectChain.filter(n => this.activeEffects.has(n));
@@ -1989,6 +2669,9 @@ class ShaderFXPipeline {
         if (sourceCanvas.width !== this.width || sourceCanvas.height !== this.height)
             this.resize(sourceCanvas.width, sourceCanvas.height);
 
+        this._videoRect = this._computeVideoRect();
+
+        gl.activeTexture(gl.TEXTURE0);
         gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, true);
         gl.bindTexture(gl.TEXTURE_2D, this.sourceTexture);
         gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, sourceCanvas);
@@ -1999,14 +2682,51 @@ class ShaderFXPipeline {
 
         for (let i = 0; i < chain.length; i++) {
             const effectName = chain[i];
-            const entry = this.programs.get(effectName);
+            const delay = effectName === 'timewarp' && timewarpMode === 'delay';
+            const layer = this.motion?.get(effectName);
+            const live = effectName === 'datamosh' && datamoshStyle === 'live';
+            let entry = delay ? this.delayPass(inputTexture, upstream + ':' + chain.slice(0,i).join(','))
+                : this.programs.get(effectName);
+            let amount = 1;
+            const subject = effectName === 'feedback' && feedbackStyle === 'subject';
+            if (typeof BODY_EFFECTS !== 'undefined' && BODY_EFFECTS[effectName]) {
+                if (!layer) continue;
+                try {
+                    entry = renderBodyStudy(layer,inputTexture,upstream + ':' + chain.slice(0,i).join(','));
+                    amount = layer.amount;
+                } catch (_) { this.motionFailure(effectName); continue; }
+            }
+            if (effectName === 'outline') {
+                amount = layer?.amount ?? (this.inkFade || 0);
+                layer?.advance(outlineWeight/100,.35);
+                this.setUniform('outline','u_radius',1+4*(layer?.value ?? outlineWeight/100));
+                this.setUniform('outline','u_ink',_hexToGL(outlineInk));
+                this.setUniform('outline','u_paper',_hexToGL(outlinePaper));
+            }
+            if (live || subject) {
+                entry = this.programs.get('passthrough');
+                amount = 0;
+                if (layer) try {
+                    const route = upstream + ':' + chain.slice(0,i).join(',');
+                    if (layer.route !== route) {
+                        layer.route = route;
+                        layer.time = null;
+                        layer.recovery = null;
+                        layer.painted = false;
+                        if (live && layer.history) this._renderPass(this.programs.get('passthrough'),inputTexture,layer.history[0].fbo,1);
+                    }
+                    entry = subject ? layer.trail(inputTexture) : layer.carry(inputTexture);
+                    amount = layer.amount;
+                } catch (_) { this.motionFailure(effectName); }
+            }
             if (!entry) continue;
             const isLast = (i === chain.length - 1);
-            const blendMode = this.effectBlendMode.get(effectName) || 0;
-            const opacity = this.effectOpacity.get(effectName) ?? 1.0;
+            const bypass = delay && (timewarpHistory === 0 || entry === this.programs.get('passthrough'));
+            const blendMode = bypass ? 0 : this.effectBlendMode.get(effectName) || 0;
+            const opacity = amount * (this.effectOpacity.get(effectName) ?? 1.0);
 
             // Datamosh needs custom render path (2 texture inputs)
-            if (effectName === 'datamosh') {
+            if (effectName === 'datamosh' && !live) {
                 const targetFBO = isLast ? null : this.framebuffers[this._pingPongIdx];
                 this._renderDatamosh(inputTexture, targetFBO, opacity);
                 if (!isLast) {
@@ -2017,7 +2737,7 @@ class ShaderFXPipeline {
             }
 
             // Persistent FBO effects (feedback, timewarp, freeze)
-            if (effectName === 'feedback' || effectName === 'timewarp' || effectName === 'freeze') {
+            if ((effectName === 'feedback' && !subject) || (effectName === 'timewarp' && !delay) || effectName === 'freeze') {
                 const targetFBO = isLast ? null : this.framebuffers[this._pingPongIdx];
                 this._renderPersistentFX(effectName, inputTexture, targetFBO, opacity);
                 if (!isLast) {
@@ -2054,7 +2774,11 @@ class ShaderFXPipeline {
                     }
                     continue;
                 }
-                const blendTarget = isLast ? null : this.framebuffers[blendIdx];
+                // A middle blend reads the unmodified layer as well as its
+                // effect. Never draw back into either of those two textures.
+                const scratch = !isLast && preEffectTexture === this.fbTextures[blendIdx]
+                    ? this._getPersistFBO('blendScratch') : null;
+                const blendTarget = isLast ? null : (scratch?.fbo || this.framebuffers[blendIdx]);
                 gl.bindFramebuffer(gl.FRAMEBUFFER, blendTarget);
                 gl.viewport(0, 0, this.width, this.height);
                 gl.useProgram(blendEntry.program);
@@ -2075,7 +2799,7 @@ class ShaderFXPipeline {
                 gl.bindVertexArray(null);
 
                 if (!isLast) {
-                    inputTexture = this.fbTextures[blendIdx];
+                    inputTexture = scratch?.texture || this.fbTextures[blendIdx];
                     // pingPongIdx stays same (we used both buffers, result in blendIdx)
                     this._pingPongIdx = 1 - blendIdx;
                 }
@@ -2088,6 +2812,7 @@ class ShaderFXPipeline {
 
     resize(w, h) {
         if (w === this.width && h === this.height) return;
+        this.clearDelay();
         this.width = w; this.height = h;
         this.glCanvas.width = w; this.glCanvas.height = h;
         const gl = this.gl;
@@ -2138,6 +2863,9 @@ class ShaderFXPipeline {
     destroy() {
         if (!this.gl) return;
         const gl = this.gl;
+        this.clearDelay();
+        this.dropPerson();
+        if (_asciiAtlas && _asciiAtlas.gl === gl) { gl.deleteTexture(_asciiAtlas.texture); _asciiAtlas = null; }
         this.programs.forEach(({ program }) => gl.deleteProgram(program));
         this.programs.clear();
         gl.deleteTexture(this.sourceTexture);
@@ -2163,11 +2891,12 @@ class ShaderFXPipeline {
 
 const SHADER_CHAIN_ORDER = [
     // Color tier
-    'sepia', 'tint', 'bricon', 'exposure', 'colortemp', 'levels', 'duotone', 'threshold',
+    'sepia', 'tint', 'palette', 'bricon', 'exposure', 'colortemp', 'levels', 'duotone', 'threshold',
     'gradmap', 'thermal', 'rgbgain', 'colorbal',
     // Distortion tier
     'chroma', 'rgbshift', 'blursharp', 'emboss',
-    'wave', 'swirl', 'ripple', 'curve',
+    'jitter', 'mblur', 'wave', 'swirl', 'ripple', 'curve',
+    'reedglass', 'polar2rect', 'rect2polar', 'radblur', 'zoomblur', 'circblur', 'elgrid',
     // Pattern tier
     'bloom', 'pixel', 'dither', 'pxsortgpu',
     // Overlay tier
@@ -2175,18 +2904,50 @@ const SHADER_CHAIN_ORDER = [
     // Phase 3 — new effects
     'kaleid', 'flowfield',
     // Persistent-FBO effects (post-overlay, need history from fully-processed frame)
-    'datamosh', 'feedback', 'timewarp', 'freeze',
+    'datamosh', 'feedback', 'timewarp', 'freeze', 'outline', 'cityblocks', 'bluecarbon', 'thermalwave', 'gestures', 'depthecho',
     // Hybrid → shader
-    'halftone',
+    'y2kblue', 'xerox', 'grunge',
+    'halftone', 'ascii', 'dots', 'led', 'printstamp',
     // Draw → shader
     'scanlines', 'vignette',
 ];
 
 const SHADER_EFFECT_REGISTRY = {};
+const _pd = () => (typeof pixelDensity === 'function' ? pixelDensity() : 1);
 
 function _hexToGL(hex) {
     hex = hex || '#000000';
     return [parseInt(hex.slice(1,3),16)/255, parseInt(hex.slice(3,5),16)/255, parseInt(hex.slice(5,7),16)/255];
+}
+
+// ASCII characters for the GPU: one slot per character (32 x 48 px), the sorted tone ramp then the four
+// outline characters. Rebuilt only when the character set (or the font finishing loading) changes.
+let _asciiAtlas = null;
+function _asciiGlyphAtlas() {
+    const gl = shaderFX.gl;
+    if (!gl || typeof asciiRamp !== 'function') return null;
+    const ramp = asciiRamp(ASCII_CHARSETS[asciiCharSet] || ASCII_CHARSETS.classic);
+    const fontReady = !!(document.fonts && document.fonts.check('16px "Commit Mono"'));
+    const key = ramp + '|' + fontReady;
+    if (_asciiAtlas && _asciiAtlas.key === key && _asciiAtlas.gl === gl) return _asciiAtlas;
+    const chars = Array.from(ramp + ASCII_EDGE_CHARS), W = 32, H = 48;
+    const c = document.createElement('canvas'); c.width = W * chars.length; c.height = H;
+    const g = c.getContext('2d');
+    g.fillStyle = '#000'; g.fillRect(0, 0, c.width, H);
+    g.fillStyle = '#fff'; g.font = 'bold ' + ASCII_GLYPH_PX + 'px ' + ASCII_FONT; g.textAlign = 'center'; g.textBaseline = 'middle';
+    chars.forEach((ch, i) => g.fillText(ch, i * W + W / 2, H / 2 + 2));
+    const texture = (_asciiAtlas && _asciiAtlas.gl === gl && _asciiAtlas.texture) || gl.createTexture();
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_2D, texture);
+    gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, c);
+    gl.generateMipmap(gl.TEXTURE_2D);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    _asciiAtlas = { key, gl, texture, ramp: Array.from(ramp).length, slots: chars.length };
+    return _asciiAtlas;
 }
 
 function registerCoreShaderEffects() {
@@ -2197,6 +2958,10 @@ function registerCoreShaderEffects() {
             shaderFX.setUniform('bloom','u_intensity',bloomIntensity/100);
             shaderFX.setUniform('bloom','u_threshold',bloomThreshold/100);
             shaderFX.setUniform('bloom','u_radius',bloomRadius/100);
+            shaderFX.setUniform('bloom','u_spread',bloomSpread/100);
+            shaderFX.setUniform('bloom','u_exposure',bloomExposure/100);
+            shaderFX.setUniform('bloom','u_blend',bloomBlendMode==='screen'?1:bloomBlendMode==='softlight'?2:0);
+            shaderFX.setUniform('bloom','u_anamorphic',bloomAnamorphic?1:0);
         }},
         { name:'blursharp', frag:FRAG_BLUR_SHARP, sync:()=>{
             shaderFX.setUniform('blursharp','u_amount',blursharpAmount);
@@ -2205,8 +2970,8 @@ function registerCoreShaderEffects() {
             shaderFX.setUniform('crt','u_chroma',crtChroma);
             shaderFX.setUniform('crt','u_static',crtStatic/100);
             shaderFX.setUniform('crt','u_scanWeight',crtScanWeight);
-            shaderFX.setUniform('crt','u_glow',crtGlow/100);
             shaderFX.setUniform('crt','u_curvature',crtCurvature/100);
+            shaderFX.setUniform('crt','u_density',typeof pixelDensity === 'function' ? pixelDensity() : 1);
         }},
         { name:'vignette', frag:FRAG_VIGNETTE, sync:()=>{
             shaderFX.setUniform('vignette','u_intensity',vigIntensity/100);
@@ -2297,6 +3062,77 @@ function registerCoreShaderEffects() {
             shaderFX.setUniform('emboss','u_strength',embossStrength/100);
             shaderFX.setUniform('emboss','u_colorMode',embossColor?1:0);
         }},
+        { name:'ascii', frag:FRAG_ASCII, sync:()=>{
+            const atlas = _asciiGlyphAtlas();
+            if (!atlas) return;
+            shaderFX.setTexture('ascii', 'u_glyphs', atlas.texture);
+            shaderFX.setUniform('ascii','u_rampCount',atlas.ramp);
+            shaderFX.setUniform('ascii','u_atlasCount',atlas.slots);
+            shaderFX.setUniform('ascii','u_cell',Math.max(2, asciiCellSize * (typeof pixelDensity === 'function' ? pixelDensity() : 1)));
+            shaderFX.setUniform('ascii','u_contrast',asciiContrast / 100);
+            shaderFX.setUniform('ascii','u_invert',asciiInvert ? 1 : 0);
+            shaderFX.setUniform('ascii','u_edgeLimit',asciiEdges > 0 ? asciiEdgeLimit(asciiEdges) : 1000);
+            shaderFX.setUniform('ascii','u_colorMode',{ mono:0, color:1, green:2, amber:3, cyan:4 }[asciiColorMode] ?? 0);
+        }},
+        ...[
+            ['mblur', 0, () => [mblurIntensity / 100 * 15 * _pd(), mblurAngle * Math.PI / 180, 0, 0]],
+            ['radblur', 1, () => [radblurIntensity / 100 * 20 * _pd(), 0, 0, 0]],
+            ['zoomblur', 2, () => [zoomblurIntensity / 100, 0, 0, 0]],
+            ['circblur', 3, () => [circblurIntensity / 100, 0, 0, 0]],
+            ['polar2rect', 4, () => [polar2rectRotation * Math.PI / 180, 0, 0, 0]],
+            ['rect2polar', 5, () => [rect2polarRotation * Math.PI / 180, 0, 0, 0]],
+            ['reedglass', 6, () => [Math.max(2, reedWidth) * _pd(), reedDistortion * _pd(), reedChromatic ? 1 : 0, 0]],
+            ['elgrid', 7, () => [Math.max(4, elgridSize), elgridWarp * 0.3 * _pd(), elgridSpeed, elgridAnimated ? 1 : 0]],
+        ].map(([name, mode, vals]) => ({ name, frag: FRAG_REMAP, sync: () => {
+            const [va, vb, vc, vd] = vals();
+            shaderFX.setUniform(name, 'u_mode', mode);
+            shaderFX.setUniform(name, 'u_a', va); shaderFX.setUniform(name, 'u_b', vb);
+            shaderFX.setUniform(name, 'u_c', vc); shaderFX.setUniform(name, 'u_d', vd);
+        }})),
+        ...[
+            ['xerox', 0, () => [xeroxContrast / 100, xeroxNoise / 100, xeroxDarkness / 100]],
+            ['grunge', 1, () => [Math.max(2, grungePosterize), grungeGrain / 100, 0]],
+            ['y2kblue', 2, () => [y2kBlueShift / 100, y2kGlow / 100, y2kGrain / 100]],
+        ].map(([name, mode, vals]) => ({ name, frag: FRAG_TONE, sync: () => {
+            const [va, vb, vc] = vals();
+            shaderFX.setUniform(name, 'u_mode', mode);
+            shaderFX.setUniform(name, 'u_a', va); shaderFX.setUniform(name, 'u_b', vb); shaderFX.setUniform(name, 'u_c', vc);
+            const tint = typeof hexToRGBArray === 'function' ? hexToRGBArray(grungeTint) : [204, 102, 119];
+            shaderFX.setUniform(name, 'u_tint', tint);
+        }})),
+        { name:'jitter', frag:FRAG_JITTER, sync:()=>{
+            shaderFX.setUniform('jitter','u_off',Math.round(jitterIntensity / 100 * 15) * _pd());
+            shaderFX.setUniform('jitter','u_block',Math.max(1, jitterBlockSize) * _pd());
+            shaderFX.setUniform('jitter','u_mode',jitterMode === 'perlin' ? 2 : jitterMode === 'shake' ? 1 : 0);
+        }},
+        { name:'palette', frag:FRAG_PALETTE, sync:()=>{
+            const pal = PALETTES[palettePreset] || PALETTES.noir;
+            const flat = new Float32Array(18 * 3); pal.slice(0, 18).forEach((c, i) => flat.set(c, i * 3));
+            shaderFX.setUniform('palette','u_pal[0]',flat);
+            shaderFX.setUniform('palette','u_palCount',Math.min(18, pal.length));
+            shaderFX.setUniform('palette','u_intensity',paletteIntensity / 100);
+        }},
+        { name:'led', frag:FRAG_LED, sync:()=>{
+            const cell = Math.max(3, ledCellSize);
+            shaderFX.setUniform('led','u_cell',cell);
+            shaderFX.setUniform('led','u_gap',Math.max(1, ledGap));
+            shaderFX.setUniform('led','u_blur',cell * (ledGlow / 100) * 0.5);
+            shaderFX.setUniform('led','u_bright',ledBrightness / 100);
+            shaderFX.setUniform('led','u_circle',ledShape === 'circle' ? 1 : 0);
+            shaderFX.setUniform('led','u_d',_pd());
+        }},
+        { name:'printstamp', frag:FRAG_PRINTSTAMP, sync:()=>{
+            shaderFX.setUniform('printstamp','u_size',Math.max(1, printstampDotSize));
+            shaderFX.setUniform('printstamp','u_contrast',printstampContrast / 50);
+            shaderFX.setUniform('printstamp','u_grain',printstampGrain / 100);
+            shaderFX.setUniform('printstamp','u_d',_pd());
+        }},
+        { name:'dots', frag:FRAG_DOTS, sync:()=>{
+            const d = typeof pixelDensity === 'function' ? pixelDensity() : 1;
+            shaderFX.setUniform('dots','u_scale',Math.max(2, dotsScale) * d);
+            shaderFX.setUniform('dots','u_angle',dotsAngle * Math.PI / 180);
+            shaderFX.setUniform('dots','u_veil',dotsOpacity / 100);
+        }},
         { name:'pixel', frag:FRAG_PIXELATE, sync:()=>{
             shaderFX.setUniform('pixel','u_size',Math.max(2,pixelSize));
         }},
@@ -2326,9 +3162,14 @@ function registerCoreShaderEffects() {
             shaderFX.setUniform('wave','u_mode',modeIdx);
         }},
         { name:'dither', frag:FRAG_DITHER, sync:()=>{
+            const pal = ditherPaletteColors();
+            const flat = new Float32Array(18 * 3);
+            pal.forEach((c, i) => flat.set(c, i * 3));
+            shaderFX.setUniform('dither','u_pal[0]',flat);
+            shaderFX.setUniform('dither','u_palCount',pal.length);
+            shaderFX.setUniform('dither','u_matrix',ditherAlgorithm === 'bayer2' ? 2 : ditherAlgorithm === 'bayer8' ? 8 : 4);
             shaderFX.setUniform('dither','u_strength',ditherStrength/100);
-            shaderFX.setUniform('dither','u_pixelation',Math.max(1,ditherPixelation));
-            shaderFX.setUniform('dither','u_colorCount',Math.max(2,ditherColorCount));
+            shaderFX.setUniform('dither','u_pixelation',Math.max(1, Math.round(ditherPixelation)));   // canvas pixels, as the CPU version
         }},
         { name:'swirl', frag:FRAG_SWIRL, sync:()=>{
             shaderFX.setUniform('swirl','u_angle',swirlAngle*Math.PI/180);
@@ -2358,9 +3199,10 @@ function registerCoreShaderEffects() {
             shaderFX.setUniform('rgbgain','u_gamma',rgbGainGamma);
         }},
         { name:'curve', frag:FRAG_CURVE, sync:()=>{
-            let sign = (curveDirection === 'barrel' || curveDirection === 'fisheye' || curveDirection === 'mustache') ? 1 : -1;
+            // Each mode's formula already bends the right way (same as the CPU version), so the strength goes in
+            // unsigned. A minus sign here used to undo pinch and squeeze (pinch came out as barrel).
             let modeIdx = {barrel:0,pinch:1,fisheye:2,squeeze:3,mustache:4}[curveDirection]||0;
-            shaderFX.setUniform('curve','u_intensity',sign * curveIntensity/100);
+            shaderFX.setUniform('curve','u_intensity',curveIntensity/100);
             shaderFX.setUniform('curve','u_mode',modeIdx);
             shaderFX.setUniform('curve','u_fringe',curveFringe/100);
         }},
@@ -2383,11 +3225,13 @@ function registerCoreShaderEffects() {
             shaderFX.setUniform('kaleid','u_segments',kaleidSegments);
             shaderFX.setUniform('kaleid','u_rotation',kaleidRotation*Math.PI/180);
         }},
+        ...Object.entries(BODY_EFFECTS).map(([name,study]) => ({name,frag:study.frag,sync:()=>{}})),
+        { name:'outline', frag:FRAG_OUTLINE, sync:()=>{} },
         { name:'feedback', frag:FRAG_FEEDBACK, sync:()=>{
             shaderFX.setUniform('feedback','u_decay',feedbackDecay/100);
             shaderFX.setUniform('feedback','u_zoom',feedbackZoom*0.01);
             shaderFX.setUniform('feedback','u_rotation',feedbackRotation*Math.PI/180*0.15);
-            shaderFX.setUniform('feedback','u_hueShift',feedbackHueShift/360);
+            shaderFX.setUniform('feedback','u_hueShift',(window.HODFlashSafe ? HODFlashSafe.hueStep(feedbackHueShift) : feedbackHueShift)/360);
         }},
         { name:'timewarp', frag:FRAG_TIMEWARP, sync:()=>{
             shaderFX.setUniform('timewarp','u_speed',timewarpSpeed/100);
@@ -2413,13 +3257,36 @@ function registerCoreShaderEffects() {
         }
     }
 
+    registerBodyPasses(shaderFX);
+    registerStudyPasses(shaderFX);
+    registerStreamPasses(shaderFX);
+    registerParticlePass(shaderFX);
+    for (const [id,frag] of Object.entries(MOTION_PROGRAMS)) shaderFX.registerEffect(id,VERT_PASSTHROUGH,frag);
+    shaderFX.registerEffect('_delay', VERT_PASSTHROUGH, FRAG_DELAY);
     // Register blend pass shader
     if (shaderFX.registerEffect('_blend', VERT_PASSTHROUGH, FRAG_BLEND)) {
         shaderFX._blendProgram = shaderFX.programs.get('_blend');
     }
 
-    console.log('[ShaderFX] Registered ' + count + '/36 core effects + blend pass');
+    console.log('[ShaderFX] Registered ' + count + '/' + effects.length + ' core effects + blend pass');
     return count;
+}
+
+// Some GPU versions don't have every setting yet (dither's FLOYD style; halftone's shape; hex pixels; CRT phosphor; glitch seed; noise style). When one of those is moved away
+// from its starting value, that effect runs on the CPU version, which has them all, so presets look as designed.
+const GPU_MISSING = {
+    dither:   () => ditherAlgorithm === 'floyd',   // error diffusion is one pixel after another: the CPU does it
+    halftone: () => halfSpread !== 0 || halfShape !== 'circle',
+    pixel:    () => pixelMode !== 'square',
+    crt:      () => crtPhosphor !== 'none',
+    glitch:   () => glitchSeed !== 0,
+    noise:    () => noiseAlgo !== 'random',
+    particlesphere: () => sphereShape !== 'morph',   // Subject and Sphere keep their own drawing
+};
+function gpuSkips(name) {
+    const test = GPU_MISSING[name];
+    if (!test) return false;
+    try { return !!test(); } catch (_) { return false; }
 }
 
 function syncShaderFromCPU() {
@@ -2427,7 +3294,7 @@ function syncShaderFromCPU() {
     if (typeof activeEffects === 'undefined' || !masterFxEnabled) return;
     for (const name of activeEffects) {
         if (typeof hiddenEffects !== 'undefined' && hiddenEffects.has(name)) continue;
-        if (SHADER_EFFECT_REGISTRY[name]) {
+        if (SHADER_EFFECT_REGISTRY[name] && !gpuSkips(name)) {
             shaderFX.enableEffect(name);
             SHADER_EFFECT_REGISTRY[name].sync();
         }
@@ -2435,7 +3302,7 @@ function syncShaderFromCPU() {
 }
 
 function hasShaderVersion(name) {
-    return shaderFX.ready && shaderFX.enabled && !!SHADER_EFFECT_REGISTRY[name];
+    return shaderFX.ready && shaderFX.enabled && !!SHADER_EFFECT_REGISTRY[name] && !gpuSkips(name);
 }
 
 
@@ -2445,6 +3312,26 @@ function hasShaderVersion(name) {
 
 const shaderFX = new ShaderFXPipeline();
 window.shaderFX = shaderFX;
+
+function delayNotice(message) {
+    const status = document.getElementById('delay-status');
+    if (status && status.textContent !== message) {
+        status.textContent = message;
+        status.hidden = !message;
+    }
+}
+
+// A history effect must start with the new shot.
+function resetShaderHistory() {
+    delayNotice('');
+    // Automata and Pixel Flow keep equivalent history on the CPU.
+    _caBuffer = null;
+    _flowBuffer = null;
+    shaderFX.clearDelay();
+    shaderFX._historyValid = false;
+    for (const entry of shaderFX._persistFBOs.values()) entry.valid = false;
+    _freezeCounter = 0;
+}
 
 function initShaderFX() {
     if (typeof p5Canvas === 'undefined' || !p5Canvas) {
@@ -2461,13 +3348,18 @@ function initShaderFX() {
 }
 
 function processShaderFX() {
+    if (globalThis.HODLooks?.active) return;
     if (typeof HODPatch !== 'undefined' && HODPatch.isActive()) return;
-    // Lazy init: if pipeline failed at setup() time, retry now
-    if (!shaderFX.ready && !shaderFX.gl && typeof p5Canvas !== 'undefined' && p5Canvas) {
+    // Retry a deferred setup, but do not allocate a new canvas every frame
+    // on a browser without WebGL 2. Context restoration has its own handler.
+    if (!shaderFX.ready && !shaderFX.glCanvas && typeof p5Canvas !== 'undefined' && p5Canvas) {
         initShaderFX();
     }
     if (!shaderFX.ready || !shaderFX.enabled) return;
     syncShaderFromCPU();
+    if (masterFxEnabled) for (const id of shaderFX.motion?.keys() || []) {
+        if (!activeEffects.has(id) && !timelineSegments.some(s => s.effect === id)) shaderFX.enableEffect(id);
+    }
     if (shaderFX.activeEffects.size === 0) return;
     // Clip GPU shader output to video bounds
     if (typeof drawingContext !== 'undefined' && typeof videoX !== 'undefined' && videoW > 0) {

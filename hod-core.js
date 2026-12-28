@@ -27,15 +27,16 @@ let lineWeight = 1;
 let lineStraight = false;
 let lineDashed = false;
 let connectionMode = 'chain'; // chain, hub, web
-let blobStyle = 'box'; // box, lframe, xframe, scope, win2k, grid, dash, glow, particle, label, label2, backdrop
+let blobStyle = 'box'; // box, lframe, xframe, scope, win2k, retro, grid, dash, glow, particle, label, label2, backdrop
 let _blobParticles = [];
 const _MAX_PARTICLES = 500;
 let trackBoxColor = '#969696'; // default gray tracking box color
 let trackBoxWeight = 1.2;      // box stroke weight
 let currentMode = 0;      // start with tracking OFF — user enables explicitly
+let trackingBypassed = false;  // Only an explicit Off silences scheduled tracking as well.
 let _userMode = 0;        // user's UI-selected mode (survives timeline overrides)
 let _userCustomHue = 195; // user's UI-selected custom hue
-let _trackingLastMode = 5; // restore Color Detect when toggling detection back on
+let _trackingLastMode = 20; // texture works on a new camera without first sampling a color
 let _colorDetectPreset = 'custom';
 let currentParam = 0;
 
@@ -63,6 +64,7 @@ let _videoLoadGen = 0;
 let trackedPoints = [];
 let lastX = 0;
 let lastTrackTime = 0;
+let lastBlobHandSample = -1;
 let prevGridPixels = {};
 let customHue = 195;
 let flickerScores = {};
@@ -108,6 +110,8 @@ let asciiCellSize = 10;
 let asciiColorMode = 'mono';
 let asciiCharSet = 'classic';
 let asciiInvert = false;
+let asciiContrast = 130;   // percent: 100 = as filmed, higher spreads tones across the whole character ramp
+let asciiEdges = 40;       // 0 = off; higher draws more outline characters ( / \ | _ ) along edges
 const ASCII_CHARSETS = {
     classic: ' .,:;+*?%S#@',
     blocks: ' ░▒▓█',
@@ -148,6 +152,7 @@ let ditherColorMode = 'bw';
 let pxsortLo = 30;
 let pxsortHi = 220;
 let pxsortDir = 'horizontal';
+let datamoshStyle = 'classic', datamoshDrag = 50, datamoshHold = 1.3;
 let datamoshDecay = 20, datamoshThreshold = 40, datamoshIntensity = 75, datamoshMode = 'melt';
 let pxsortgpuLo = 30, pxsortgpuHi = 220, pxsortgpuDir = 'horizontal';
 let noiseIntensity = 35;
@@ -191,6 +196,7 @@ let ditherStrength = 100;
 let atkinsonThreshold = 128;
 let atkinsonSpread = 100;
 let atkinsonStrength = 100;
+let atkinsonPixel = 1;   // block size: 1 = every pixel, bigger = chunkier and quicker
 
 // Bloom enriched
 let bloomSpread = 50;
@@ -420,13 +426,24 @@ let flowSpeed = 3;
 let flowDecay = 70;
 // Phase 3 effects
 let kaleidSegments = 6, kaleidRotation = 0;
+let echoDistance = 55, echoDrift = 'off', echoSpeed = 45;
+let gestureSpread = 52, gestureGap = 140, gestureKey = 'person';
+let waveTrace = 50, waveTrail = 0;
+let carbonSpread = 46, carbonTrail = 6;
+let blockHeight = 56, blockTilt = 0, blockSway = 'off';
+let outlineWeight = 50, outlineInk = '#231932', outlinePaper = '#c5b2a4';
+let feedbackStyle = 'classic', feedbackHalfLife = 1.08, feedbackDrift = 0;
 let feedbackDecay = 85, feedbackZoom = 8, feedbackRotation = 2, feedbackHueShift = 15;
+let timewarpMode = 'sweep', timewarpHistory = 1, timewarpMap = 'wave', timewarpDepth = 50, timewarpSplit = 0;
 let timewarpSpeed = 50, timewarpDir = 'horizontal';
 let flowfieldScale = 4, flowfieldStrength = 30, flowfieldSpeed = 1;
 let freezeRate = 15;
 let _freezeCounter = 0;
 
 let videoX, videoY, videoW, videoH;
+// The stage frame. It equals the video rectangle, except in a sequence of clips, where
+// it keeps the first clip's shape and each clip fits inside it with bars.
+let frameX = 0, frameY = 0, frameW = 0, frameH = 0;
 let currentVideoUrl = null;
 
 // ── COORDINATE HELPERS ──
@@ -504,6 +521,10 @@ const MASK_FEATHER = 0.3;
 // Timeline state
 let timelineSegments = [];
 let videoDuration = 0;
+// The video timeline clock. Timeline time is read and set only through these two,
+// so a sequence of clips can map it onto whichever clip is playing.
+function seqTime() { return window.HODSequence ? HODSequence.time() : videoEl ? videoEl.time() : 0; }
+function seekSeq(t) { if (window.HODSequence) HODSequence.seek(t); else if (videoEl) videoEl.time(t); }
 let audioDuration = 0;
 let selectedSegment = null;
 let selectedSegments = new Set();
@@ -527,7 +548,7 @@ const MODE_NAMES = {
     0:'Off', 1:'Color Detect', 2:'Color Detect', 3:'Motion', 4:'Skin', 5:'Color Detect',
     6:'Bright', 7:'Dark', 8:'Edge', 9:'Chroma', 10:'Color Detect', 11:'Color Detect',
     12:'Flicker', 13:'Color Detect', 14:'Mask', 15:'Eyes', 16:'Lips', 17:'Face',
-    19:'BG Sub'
+    19:'BG Sub', 20:'Texture', 21:'Light glints', 22:'Fingertips', 23:'Contours'
 };
 
 // Face landmark tracking state (MediaPipe Face Landmarker)
@@ -579,9 +600,14 @@ const FX_CATEGORIES = {
     ascii:'overlay', glitch:'overlay', noise:'overlay', grain:'overlay', dots:'overlay', grid:'overlay', scanlines:'overlay', vignette:'overlay', crt:'overlay',
     ntsc:'overlay', stripe:'overlay', paperscan:'overlay', xerox:'overlay', grunge:'overlay', datamosh:'overlay',
     sift:'overlay', smartpixel:'pattern', slidestretch:'distortion', cornerpin:'distortion', automata:'overlay', pixelflow:'distortion',
-    kaleid:'distortion', feedback:'overlay', timewarp:'overlay', flowfield:'distortion', freeze:'overlay'
+    depthecho:'overlay',
+    gestures:'overlay',
+    thermalwave:'overlay',
+    bluecarbon:'pattern',
+    cityblocks:'pattern',
+    outline:'pattern', kaleid:'distortion', feedback:'overlay', timewarp:'overlay', flowfield:'distortion', freeze:'overlay'
 };
-const FX_CAT_COLORS = { color:'#6C5CE7', distortion:'#00B894', pattern:'#FDCB6E', overlay:'#E17055' };
+const FX_CAT_COLORS = { color:'#d39aa8', distortion:'#00B894', pattern:'#FDCB6E', overlay:'#E17055' };
 const FX_PARAM_MAP = {
     sepia: [{v:'sepiaIntensity',g:()=>sepiaIntensity,s:v=>sepiaIntensity=v},{v:'sepiaWarmth',g:()=>sepiaWarmth,s:v=>sepiaWarmth=v}],
     tint: [{v:'tintPreset',g:()=>tintPreset,s:v=>tintPreset=v},{v:'tintIntensity',g:()=>tintIntensity,s:v=>tintIntensity=v},{v:'tintCustomColor',g:()=>tintCustomColor,s:v=>tintCustomColor=v}],
@@ -594,13 +620,14 @@ const FX_PARAM_MAP = {
     mblur: [{v:'mblurIntensity',g:()=>mblurIntensity,s:v=>mblurIntensity=v},{v:'mblurAngle',g:()=>mblurAngle,s:v=>mblurAngle=v}],
     bloom: [{v:'bloomIntensity',g:()=>bloomIntensity,s:v=>bloomIntensity=v},{v:'bloomRadius',g:()=>bloomRadius,s:v=>bloomRadius=v},{v:'bloomThreshold',g:()=>bloomThreshold,s:v=>bloomThreshold=v},{v:'bloomSpread',g:()=>bloomSpread,s:v=>bloomSpread=v},{v:'bloomBlendMode',g:()=>bloomBlendMode,s:v=>bloomBlendMode=v},{v:'bloomExposure',g:()=>bloomExposure,s:v=>bloomExposure=v},{v:'bloomAnamorphic',g:()=>bloomAnamorphic,s:v=>bloomAnamorphic=v}],
     dither: [{v:'ditherColorMode',g:()=>ditherColorMode,s:v=>ditherColorMode=v},{v:'ditherAlgorithm',g:()=>ditherAlgorithm,s:v=>ditherAlgorithm=v},{v:'ditherPalette',g:()=>ditherPalette,s:v=>ditherPalette=v},{v:'ditherColorCount',g:()=>ditherColorCount,s:v=>ditherColorCount=v},{v:'ditherPixelation',g:()=>ditherPixelation,s:v=>ditherPixelation=v},{v:'ditherStrength',g:()=>ditherStrength,s:v=>ditherStrength=v}],
-    atkinson: [{v:'atkinsonColorMode',g:()=>atkinsonColorMode,s:v=>atkinsonColorMode=v},{v:'atkinsonThreshold',g:()=>atkinsonThreshold,s:v=>atkinsonThreshold=v},{v:'atkinsonSpread',g:()=>atkinsonSpread,s:v=>atkinsonSpread=v},{v:'atkinsonStrength',g:()=>atkinsonStrength,s:v=>atkinsonStrength=v}],
+    atkinson: [{v:'atkinsonColorMode',g:()=>atkinsonColorMode,s:v=>atkinsonColorMode=v},{v:'atkinsonThreshold',g:()=>atkinsonThreshold,s:v=>atkinsonThreshold=v},{v:'atkinsonSpread',g:()=>atkinsonSpread,s:v=>atkinsonSpread=v},{v:'atkinsonStrength',g:()=>atkinsonStrength,s:v=>atkinsonStrength=v},{v:'atkinsonPixel',g:()=>atkinsonPixel,s:v=>atkinsonPixel=v}],
     halftone: [{v:'halfSpacing',g:()=>halfSpacing,s:v=>halfSpacing=v},{v:'halfColorMode',g:()=>halfColorMode,s:v=>halfColorMode=v},{v:'halfAngle',g:()=>halfAngle,s:v=>halfAngle=v},{v:'halfContrast',g:()=>halfContrast,s:v=>halfContrast=v},{v:'halfSpread',g:()=>halfSpread,s:v=>halfSpread=v},{v:'halfShape',g:()=>halfShape,s:v=>halfShape=v},{v:'halfInkColor',g:()=>halfInkColor,s:v=>halfInkColor=v},{v:'halfPaperColor',g:()=>halfPaperColor,s:v=>halfPaperColor=v},{v:'halfInverted',g:()=>halfInverted,s:v=>halfInverted=v}],
     pxsort: [{v:'pxsortLo',g:()=>pxsortLo,s:v=>pxsortLo=v},{v:'pxsortHi',g:()=>pxsortHi,s:v=>pxsortHi=v},{v:'pxsortDir',g:()=>pxsortDir,s:v=>pxsortDir=v}],
-    datamosh: [{v:'datamoshDecay',g:()=>datamoshDecay,s:v=>datamoshDecay=v},{v:'datamoshThreshold',g:()=>datamoshThreshold,s:v=>datamoshThreshold=v},{v:'datamoshIntensity',g:()=>datamoshIntensity,s:v=>datamoshIntensity=v},{v:'datamoshMode',g:()=>datamoshMode,s:v=>datamoshMode=v}],
+    datamosh: [{v:'datamoshDecay',g:()=>datamoshDecay,s:v=>datamoshDecay=v},{v:'datamoshThreshold',g:()=>datamoshThreshold,s:v=>datamoshThreshold=v},{v:'datamoshIntensity',g:()=>datamoshIntensity,s:v=>datamoshIntensity=v},{v:'datamoshMode',g:()=>datamoshMode,s:v=>datamoshMode=v},
+        {v:'datamoshStyle',g:()=>datamoshStyle,s:v=>datamoshStyle=v}, {v:'datamoshDrag',g:()=>datamoshDrag,s:v=>datamoshDrag=v}, {v:'datamoshHold',g:()=>datamoshHold,s:v=>datamoshHold=v,modulate:false}],
     pxsortgpu: [{v:'pxsortgpuLo',g:()=>pxsortgpuLo,s:v=>pxsortgpuLo=v},{v:'pxsortgpuHi',g:()=>pxsortgpuHi,s:v=>pxsortgpuHi=v},{v:'pxsortgpuDir',g:()=>pxsortgpuDir,s:v=>pxsortgpuDir=v}],
     pixel: [{v:'pixelSize',g:()=>pixelSize,s:v=>pixelSize=v},{v:'pixelMode',g:()=>pixelMode,s:v=>pixelMode=v}],
-    ascii: [{v:'asciiCellSize',g:()=>asciiCellSize,s:v=>asciiCellSize=v},{v:'asciiColorMode',g:()=>asciiColorMode,s:v=>asciiColorMode=v},{v:'asciiCharSet',g:()=>asciiCharSet,s:v=>asciiCharSet=v},{v:'asciiInvert',g:()=>asciiInvert,s:v=>asciiInvert=v}],
+    ascii: [{v:'asciiCellSize',g:()=>asciiCellSize,s:v=>asciiCellSize=v},{v:'asciiColorMode',g:()=>asciiColorMode,s:v=>asciiColorMode=v},{v:'asciiCharSet',g:()=>asciiCharSet,s:v=>asciiCharSet=v},{v:'asciiInvert',g:()=>asciiInvert,s:v=>asciiInvert=v},{v:'asciiContrast',g:()=>asciiContrast,s:v=>asciiContrast=v},{v:'asciiEdges',g:()=>asciiEdges,s:v=>asciiEdges=v}],
     glitch: [{v:'glitchIntensity',g:()=>glitchIntensity,s:v=>glitchIntensity=v},{v:'glitchFreq',g:()=>glitchFreq,s:v=>glitchFreq=v},{v:'glitchMode',g:()=>glitchMode,s:v=>glitchMode=v},{v:'glitchChannelShift',g:()=>glitchChannelShift,s:v=>glitchChannelShift=v},{v:'glitchBlockSize',g:()=>glitchBlockSize,s:v=>glitchBlockSize=v},{v:'glitchSeed',g:()=>glitchSeed,s:v=>glitchSeed=v},{v:'glitchSpeed',g:()=>glitchSpeed,s:v=>glitchSpeed=v}],
     noise: [{v:'noiseIntensity',g:()=>noiseIntensity,s:v=>noiseIntensity=v},{v:'noiseScale',g:()=>noiseScale,s:v=>noiseScale=v},{v:'noiseColorMode',g:()=>noiseColorMode,s:v=>noiseColorMode=v},{v:'noiseAlgo',g:()=>noiseAlgo,s:v=>noiseAlgo=v}],
     grain: [{v:'grainIntensity',g:()=>grainIntensity,s:v=>grainIntensity=v},{v:'grainSize',g:()=>grainSize,s:v=>grainSize=v},{v:'grainColorMode',g:()=>grainColorMode,s:v=>grainColorMode=v}],
@@ -649,8 +676,30 @@ const FX_PARAM_MAP = {
     automata: [{v:'automataRule',g:()=>automataRule,s:v=>automataRule=v},{v:'automataSpeed',g:()=>automataSpeed,s:v=>automataSpeed=v},{v:'automataThreshold',g:()=>automataThreshold,s:v=>automataThreshold=v}],
     pixelflow: [{v:'flowAngle',g:()=>flowAngle,s:v=>flowAngle=v},{v:'flowSpeed',g:()=>flowSpeed,s:v=>flowSpeed=v},{v:'flowDecay',g:()=>flowDecay,s:v=>flowDecay=v}],
     kaleid: [{v:'kaleidSegments',g:()=>kaleidSegments,s:v=>kaleidSegments=v},{v:'kaleidRotation',g:()=>kaleidRotation,s:v=>kaleidRotation=v}],
-    feedback: [{v:'feedbackDecay',g:()=>feedbackDecay,s:v=>feedbackDecay=v},{v:'feedbackZoom',g:()=>feedbackZoom,s:v=>feedbackZoom=v},{v:'feedbackRotation',g:()=>feedbackRotation,s:v=>feedbackRotation=v},{v:'feedbackHueShift',g:()=>feedbackHueShift,s:v=>feedbackHueShift=v}],
-    timewarp: [{v:'timewarpSpeed',g:()=>timewarpSpeed,s:v=>timewarpSpeed=v},{v:'timewarpDir',g:()=>timewarpDir,s:v=>timewarpDir=v}],
+    depthecho: [{v:'echoDistance',g:()=>echoDistance,s:v=>echoDistance=v},
+        {v:'echoDrift',g:()=>echoDrift,s:v=>echoDrift=v},
+        {v:'echoSpeed',g:()=>echoSpeed,s:v=>echoSpeed=v}],
+    gestures: [{v:'gestureSpread',g:()=>gestureSpread,s:v=>gestureSpread=v},
+        {v:'gestureGap',g:()=>gestureGap,s:v=>gestureGap=v},
+        {v:'gestureKey',g:()=>gestureKey,s:v=>gestureKey=v}],
+    thermalwave: [{v:'waveTrace',g:()=>waveTrace,s:v=>waveTrace=v},
+        {v:'waveTrail',g:()=>waveTrail,s:v=>waveTrail=v}],
+    bluecarbon: [{v:'carbonSpread',g:()=>carbonSpread,s:v=>carbonSpread=v},
+        {v:'carbonTrail',g:()=>carbonTrail,s:v=>carbonTrail=v}],
+    cityblocks: [{v:'blockHeight',g:()=>blockHeight,s:v=>blockHeight=v},
+        {v:'blockTilt',g:()=>blockTilt,s:v=>blockTilt=v},
+        {v:'blockSway',g:()=>blockSway,s:v=>blockSway=v}],
+    outline: [{v:'outlineWeight',g:()=>outlineWeight,s:v=>outlineWeight=v},
+        {v:'outlineInk',g:()=>outlineInk,s:v=>outlineInk=v},
+        {v:'outlinePaper',g:()=>outlinePaper,s:v=>outlinePaper=v}],
+    feedback: [{v:'feedbackDecay',g:()=>feedbackDecay,s:v=>feedbackDecay=v},{v:'feedbackZoom',g:()=>feedbackZoom,s:v=>feedbackZoom=v},{v:'feedbackRotation',g:()=>feedbackRotation,s:v=>feedbackRotation=v},{v:'feedbackHueShift',g:()=>feedbackHueShift,s:v=>feedbackHueShift=v},
+        {v:'feedbackStyle',g:()=>feedbackStyle,s:v=>feedbackStyle=v}, {v:'feedbackHalfLife',g:()=>feedbackHalfLife,s:v=>feedbackHalfLife=v,modulate:false}, {v:'feedbackDrift',g:()=>feedbackDrift,s:v=>feedbackDrift=v}],
+    timewarp: [{v:'timewarpSpeed',g:()=>timewarpSpeed,s:v=>timewarpSpeed=v},{v:'timewarpDir',g:()=>timewarpDir,s:v=>timewarpDir=v},
+        {v:'timewarpMode',g:()=>timewarpMode,s:v=>timewarpMode=v},
+        {v:'timewarpHistory',g:()=>timewarpHistory,s:v=>timewarpHistory=v,modulate:false},
+        {v:'timewarpMap',g:()=>timewarpMap,s:v=>timewarpMap=v},
+        {v:'timewarpDepth',g:()=>timewarpDepth,s:v=>timewarpDepth=v},
+        {v:'timewarpSplit',g:()=>timewarpSplit,s:v=>timewarpSplit=v,modulate:false}],
     flowfield: [{v:'flowfieldScale',g:()=>flowfieldScale,s:v=>flowfieldScale=v},{v:'flowfieldStrength',g:()=>flowfieldStrength,s:v=>flowfieldStrength=v},{v:'flowfieldSpeed',g:()=>flowfieldSpeed,s:v=>flowfieldSpeed=v}],
     freeze: [{v:'freezeRate',g:()=>freezeRate,s:v=>freezeRate=v}]
 };
@@ -667,7 +716,12 @@ const EFFECT_FN_MAP = {
     radblur:()=>applyRadialBlur(), zoomblur:()=>applyZoomBlur(), circblur:()=>applyCircBlur(), elgrid:()=>applyElasticGrid(),
     printstamp:()=>applyPrintStamp(), y2kblue:()=>applyY2KBlue(),
     ntsc:()=>applyNTSC(), stripe:()=>applyStripe(), paperscan:()=>applyPaperScan(), xerox:()=>applyXerox(), grunge:()=>applyGrunge(),
-    datamosh:()=>{}, pxsortgpu:()=>{}, kaleid:()=>{}, feedback:()=>{}, timewarp:()=>{}, flowfield:()=>{}, freeze:()=>{},
+    depthecho:()=>{},
+    gestures:()=>{},
+    thermalwave:()=>{},
+    bluecarbon:()=>{},
+    cityblocks:()=>{},
+    outline:()=>{}, datamosh:()=>{}, pxsortgpu:()=>{}, kaleid:()=>{}, feedback:()=>{}, timewarp:()=>{}, flowfield:()=>{}, freeze:()=>{},
     sift:()=>applySift(), smartpixel:()=>applySmartPixel(), slidestretch:()=>applySlideStretch(),
     cornerpin:()=>applyCornerPin(), automata:()=>applyCellularAutomata(), pixelflow:()=>applyPixelFlow()
 };
@@ -712,11 +766,11 @@ const FX_DEFAULTS = {
     mblur: {mblurIntensity:30,mblurAngle:0},
     bloom: {bloomIntensity:40,bloomRadius:50,bloomThreshold:50,bloomSpread:50,bloomBlendMode:'additive',bloomExposure:100,bloomAnamorphic:false},
     dither: {ditherColorMode:'bw',ditherAlgorithm:'bayer4',ditherPalette:'bw',ditherColorCount:2,ditherPixelation:1,ditherStrength:100},
-    atkinson: {atkinsonColorMode:'bw',atkinsonThreshold:128,atkinsonSpread:100,atkinsonStrength:100},
+    atkinson: {atkinsonColorMode:'bw',atkinsonThreshold:128,atkinsonSpread:100,atkinsonStrength:100,atkinsonPixel:1},
     halftone: {halfSpacing:6,halfColorMode:'bw',halfAngle:0,halfContrast:50,halfSpread:0,halfShape:'circle',halfInkColor:'#000000',halfPaperColor:'#ffffff',halfInverted:false},
     pxsort: {pxsortLo:30,pxsortHi:220,pxsortDir:'horizontal'},
     pixel: {pixelSize:8,pixelMode:'square'},
-    ascii: {asciiCellSize:10,asciiColorMode:'mono',asciiCharSet:'classic',asciiInvert:false},
+    ascii: {asciiCellSize:10,asciiColorMode:'mono',asciiCharSet:'classic',asciiInvert:false,asciiContrast:130,asciiEdges:40},
     glitch: {glitchIntensity:30,glitchFreq:20,glitchMode:'shift',glitchChannelShift:50,glitchBlockSize:50,glitchSeed:0,glitchSpeed:50},
     noise: {noiseIntensity:35,noiseScale:3,noiseColorMode:'mono',noiseAlgo:'random'},
     grain: {grainIntensity:50,grainSize:15,grainColorMode:'mono'},
@@ -756,7 +810,8 @@ const FX_DEFAULTS = {
     paperscan: {paperscanIntensity:40,paperscanFiber:3,paperscanWarmth:30},
     xerox: {xeroxContrast:60,xeroxNoise:40,xeroxDarkness:50},
     grunge: {grungeTint:'#cc6677',grungePosterize:3,grungeGrain:50},
-    datamosh: {datamoshDecay:20,datamoshThreshold:40,datamoshIntensity:75,datamoshMode:'melt'},
+    datamosh: {datamoshDecay:20,datamoshThreshold:40,datamoshIntensity:75,datamoshMode:'melt',
+        datamoshStyle:'classic', datamoshDrag:50, datamoshHold:1.3},
     pxsortgpu: {pxsortgpuLo:30,pxsortgpuHi:220,pxsortgpuDir:'horizontal'},
     sift: {siftLayers:8,siftOffsetX:4,siftOffsetY:2,siftIntensity:50},
     smartpixel: {smartpxThreshold:15,smartpxSize:8},
@@ -765,441 +820,20 @@ const FX_DEFAULTS = {
     automata: {automataRule:'decay',automataSpeed:5,automataThreshold:128},
     pixelflow: {flowAngle:0,flowSpeed:3,flowDecay:70},
     kaleid: {kaleidSegments:6,kaleidRotation:0},
-    feedback: {feedbackDecay:85,feedbackZoom:8,feedbackRotation:2,feedbackHueShift:15},
-    timewarp: {timewarpSpeed:50,timewarpDir:'horizontal'},
+    depthecho: {echoDistance:55,echoDrift:'off',echoSpeed:45},
+    gestures: {gestureSpread:52,gestureGap:140,gestureKey:'person'},
+    thermalwave: {waveTrace:50,waveTrail:0},
+    bluecarbon: {carbonSpread:46,carbonTrail:6},
+    cityblocks: {blockHeight:56,blockTilt:0,blockSway:'off'},
+    outline: {outlineWeight:50,outlineInk:'#231932',outlinePaper:'#c5b2a4'},
+    feedback: {feedbackDecay:85,feedbackZoom:8,feedbackRotation:2,feedbackHueShift:15,
+        feedbackStyle:'classic', feedbackHalfLife:1.08, feedbackDrift:0},
+    timewarp: {timewarpSpeed:50,timewarpDir:'horizontal',timewarpMode:'sweep',timewarpHistory:1,timewarpMap:'wave',timewarpDepth:50,timewarpSplit:0},
     flowfield: {flowfieldScale:4,flowfieldStrength:30,flowfieldSpeed:1},
     freeze: {freezeRate:15}
 };
 
-// ── FX_PRESETS — Built-in preset definitions (inspired by effect.app) ──
-// Each preset: name, category, description, effects (which effects + parameter values)
-const FX_PRESET_CATEGORIES = ['all','film','retro','digital','creative','glitch'];
-const FX_PRESET_CAT_LABELS = {all:'All',film:'Film',retro:'Retro',digital:'Digital',creative:'Creative',glitch:'Glitch'};
-const FX_PRESET_CAT_COLORS = {all:'#A899C2',film:'#6C5CE7',retro:'#E17055',digital:'#00B894',creative:'#FDCB6E',glitch:'#FD79A8'};
-const FX_PRESETS = {
-    // ── FILM ──
-    noir: {
-        name:'Noir', category:'film',
-        desc:'Crushed blacks, blown highlights',
-        effects:{
-            duotone:{duoShadow:'#000000',duoHighlight:'#d0d0d0',duoIntensity:100},
-            levels:{levelsInBlack:50,levelsInWhite:195,levelsGamma:0.65,levelsOutBlack:0,levelsOutWhite:240},
-            vignette:{vigIntensity:80,vigRadius:35,vigColor:'#000000'},
-            grain:{grainIntensity:40,grainSize:12,grainColorMode:'mono'}
-        }
-    },
-    cyanotype: {
-        name:'Cyanotype', category:'film',
-        desc:'Deep blue sun-print',
-        effects:{
-            duotone:{duoShadow:'#000820',duoHighlight:'#5588cc',duoIntensity:100},
-            levels:{levelsInBlack:20,levelsInWhite:220,levelsGamma:0.75,levelsOutBlack:5,levelsOutWhite:245},
-            grain:{grainIntensity:45,grainSize:16,grainColorMode:'mono'},
-            vignette:{vigIntensity:65,vigRadius:40,vigColor:'#000011'}
-        }
-    },
-    kodachrome: {
-        name:'Kodachrome', category:'film',
-        desc:'Saturated warm film stock',
-        effects:{
-            bricon:{briValue:0,conValue:130,satValue:145},
-            colortemp:{colortempValue:25},
-            levels:{levelsInBlack:10,levelsInWhite:245,levelsGamma:0.9,levelsOutBlack:5,levelsOutWhite:250},
-            grain:{grainIntensity:25,grainSize:10,grainColorMode:'color'},
-            vignette:{vigIntensity:45,vigRadius:55,vigColor:'#0a0500'}
-        }
-    },
-    bleach_bypass: {
-        name:'Bleach Bypass', category:'film',
-        desc:'Silver-retained high-contrast punch',
-        effects:{
-            bricon:{briValue:-5,conValue:185,satValue:20},
-            levels:{levelsInBlack:40,levelsInWhite:200,levelsGamma:0.7,levelsOutBlack:0,levelsOutWhite:250},
-            bloom:{bloomIntensity:20,bloomRadius:35,bloomThreshold:50,bloomSpread:40,bloomBlendMode:'screen',bloomExposure:95,bloomAnamorphic:false},
-            grain:{grainIntensity:50,grainSize:10,grainColorMode:'mono'},
-            colorbal:{colorbalShadowR:0,colorbalShadowG:0,colorbalShadowB:5,colorbalMidR:0,colorbalMidG:0,colorbalMidB:0,colorbalHiR:5,colorbalHiG:0,colorbalHiB:-5},
-            vignette:{vigIntensity:65,vigRadius:42,vigColor:'#000000'}
-        }
-    },
-    polaroid: {
-        name:'Polaroid', category:'film',
-        desc:'Sun-bleached instant camera',
-        effects:{
-            colortemp:{colortempValue:40},
-            levels:{levelsInBlack:0,levelsInWhite:225,levelsGamma:1.25,levelsOutBlack:20,levelsOutWhite:235},
-            bricon:{briValue:10,conValue:80,satValue:65},
-            bloom:{bloomIntensity:35,bloomRadius:50,bloomThreshold:35,bloomSpread:60,bloomBlendMode:'screen',bloomExposure:110,bloomAnamorphic:false},
-            grain:{grainIntensity:40,grainSize:12,grainColorMode:'color'},
-            colorbal:{colorbalShadowR:5,colorbalShadowG:10,colorbalShadowB:-10,colorbalMidR:10,colorbalMidG:5,colorbalMidB:-5,colorbalHiR:20,colorbalHiG:10,colorbalHiB:-15},
-            vignette:{vigIntensity:70,vigRadius:40,vigColor:'#1a0800'}
-        }
-    },
-    cinema_teal: {
-        name:'Cinema Teal', category:'film',
-        desc:'Orange & teal blockbuster grade',
-        effects:{
-            colorbal:{colorbalShadowR:-20,colorbalShadowG:15,colorbalShadowB:40,colorbalMidR:5,colorbalMidG:0,colorbalMidB:0,colorbalHiR:30,colorbalHiG:10,colorbalHiB:-15},
-            bricon:{briValue:0,conValue:120,satValue:115},
-            levels:{levelsInBlack:15,levelsInWhite:240,levelsGamma:0.9,levelsOutBlack:0,levelsOutWhite:250},
-            vignette:{vigIntensity:50,vigRadius:55,vigColor:'#000505'}
-        }
-    },
-    super8: {
-        name:'Super 8', category:'film',
-        desc:'Grainy 8mm home movie',
-        effects:{
-            sepia:{sepiaIntensity:35,sepiaWarmth:25},
-            grain:{grainIntensity:65,grainSize:22,grainColorMode:'mono'},
-            bloom:{bloomIntensity:30,bloomRadius:45,bloomThreshold:40,bloomSpread:55,bloomBlendMode:'additive',bloomExposure:105,bloomAnamorphic:false},
-            levels:{levelsInBlack:10,levelsInWhite:225,levelsGamma:1.1,levelsOutBlack:10,levelsOutWhite:245},
-            vignette:{vigIntensity:70,vigRadius:40,vigColor:'#0a0500'},
-            scanlines:{scanIntensity:12,scanCount:200,scanVertical:false}
-        }
-    },
-
-    // ── RETRO ──
-    vhs: {
-        name:'VHS', category:'retro',
-        desc:'Trashed VHS tape playback',
-        effects:{
-            ntsc:{ntscChromaBleed:75,ntscInstability:55,ntscNoise:45,ntscRolling:true},
-            rgbshift:{rgbShiftRX:6,rgbShiftRY:2,rgbShiftBX:-5,rgbShiftBY:-1,rgbShiftIntensity:85},
-            bloom:{bloomIntensity:35,bloomRadius:50,bloomThreshold:40,bloomSpread:60,bloomBlendMode:'additive',bloomExposure:105,bloomAnamorphic:false},
-            noise:{noiseIntensity:25,noiseScale:2,noiseColorMode:'color',noiseAlgo:'random'},
-            scanlines:{scanIntensity:20,scanCount:300,scanVertical:false}
-        }
-    },
-    crt_retro: {
-        name:'CRT Monitor', category:'retro',
-        desc:'Curved phosphor screen',
-        effects:{
-            crt:{crtScanWeight:4,crtCurvature:40,crtGlow:75,crtChroma:5,crtStatic:20,crtPhosphor:'shadow'},
-            bloom:{bloomIntensity:30,bloomRadius:40,bloomThreshold:35,bloomSpread:50,bloomBlendMode:'additive',bloomExposure:100,bloomAnamorphic:false},
-            vignette:{vigIntensity:60,vigRadius:45,vigColor:'#000000'}
-        }
-    },
-    y2k_blue: {
-        name:'Y2K Blue', category:'retro',
-        desc:'Oversaturated early-2000s web',
-        effects:{
-            y2kblue:{y2kBlueShift:95,y2kGlow:70,y2kGrain:30},
-            bloom:{bloomIntensity:40,bloomRadius:55,bloomThreshold:30,bloomSpread:65,bloomBlendMode:'additive',bloomExposure:110,bloomAnamorphic:false}
-        }
-    },
-    gameboy: {
-        name:'Game Boy', category:'retro',
-        desc:'4-color green LCD screen',
-        effects:{
-            palette:{palettePreset:'gameboy',paletteIntensity:100},
-            dither:{ditherColorMode:'bw',ditherAlgorithm:'bayer4',ditherPalette:'gameboy',ditherColorCount:4,ditherPixelation:4,ditherStrength:85},
-            scanlines:{scanIntensity:35,scanCount:200,scanVertical:false},
-            vignette:{vigIntensity:40,vigRadius:55,vigColor:'#001a00'},
-            bricon:{briValue:5,conValue:130,satValue:100}
-        }
-    },
-    synthwave: {
-        name:'Synthwave', category:'retro',
-        desc:'Neon pink/purple 80s grid',
-        effects:{
-            gradmap:{gradColor1:'#0a001a',gradColor2:'#ff44cc',gradColor3:'#6600aa',gradMidpoint:45,gradIntensity:75},
-            bloom:{bloomIntensity:65,bloomRadius:70,bloomThreshold:25,bloomSpread:85,bloomBlendMode:'additive',bloomExposure:115,bloomAnamorphic:true},
-            scanlines:{scanIntensity:18,scanCount:250,scanVertical:false},
-            vignette:{vigIntensity:55,vigRadius:45,vigColor:'#0a001a'}
-        }
-    },
-
-    // ── DIGITAL ──
-    led_matrix: {
-        name:'LED Wall', category:'digital',
-        desc:'Giant LED display grid',
-        effects:{
-            led:{ledCellSize:7,ledGap:3,ledGlow:65,ledBrightness:120,ledShape:'circle'},
-            bloom:{bloomIntensity:45,bloomRadius:50,bloomThreshold:30,bloomSpread:70,bloomBlendMode:'additive',bloomExposure:110,bloomAnamorphic:false}
-        }
-    },
-    msx_ascii: {
-        name:'Terminal', category:'digital',
-        desc:'Green phosphor console',
-        effects:{
-            ascii:{asciiCellSize:6,asciiColorMode:'green',asciiCharSet:'classic',asciiInvert:false},
-            scanlines:{scanIntensity:25,scanCount:350,scanVertical:false},
-            bloom:{bloomIntensity:40,bloomRadius:45,bloomThreshold:30,bloomSpread:60,bloomBlendMode:'additive',bloomExposure:105,bloomAnamorphic:false},
-            noise:{noiseIntensity:15,noiseScale:1,noiseColorMode:'mono',noiseAlgo:'random'},
-            vignette:{vigIntensity:55,vigRadius:45,vigColor:'#000500'}
-        }
-    },
-    halftone_print: {
-        name:'Halftone', category:'digital',
-        desc:'CMYK newspaper print',
-        effects:{
-            halftone:{halfSpacing:5,halfColorMode:'color',halfAngle:22,halfContrast:80,halfSpread:5,halfShape:'circle',halfInkColor:'#000000',halfPaperColor:'#f5f0e8',halfInverted:false},
-            levels:{levelsInBlack:10,levelsInWhite:240,levelsGamma:0.9,levelsOutBlack:0,levelsOutWhite:255}
-        }
-    },
-    pixel_art: {
-        name:'Pixel Art', category:'digital',
-        desc:'Retro game sprite look',
-        effects:{
-            pixel:{pixelSize:6,pixelMode:'square'},
-            dither:{ditherColorMode:'color',ditherAlgorithm:'bayer4',ditherPalette:'synthwave',ditherColorCount:12,ditherPixelation:3,ditherStrength:60},
-            bricon:{briValue:5,conValue:140,satValue:150},
-            levels:{levelsInBlack:15,levelsInWhite:240,levelsGamma:0.95,levelsOutBlack:0,levelsOutWhite:255},
-            scanlines:{scanIntensity:12,scanCount:250,scanVertical:false}
-        }
-    },
-    dither_1bit: {
-        name:'1-Bit Dither', category:'digital',
-        desc:'High-contrast graphic poster',
-        effects:{
-            dither:{ditherColorMode:'bw',ditherAlgorithm:'bayer8',ditherPalette:'bw',ditherColorCount:2,ditherPixelation:2,ditherStrength:100},
-            levels:{levelsInBlack:30,levelsInWhite:220,levelsGamma:0.75,levelsOutBlack:0,levelsOutWhite:255},
-            bricon:{briValue:5,conValue:150,satValue:100},
-            vignette:{vigIntensity:55,vigRadius:45,vigColor:'#000000'},
-            scanlines:{scanIntensity:15,scanCount:400,scanVertical:false}
-        }
-    },
-    rgb_hatch: {
-        name:'RGB Hatch', category:'digital',
-        desc:'Crosshatched color separation',
-        effects:{
-            rgbshift:{rgbShiftRX:5,rgbShiftRY:0,rgbShiftBX:-5,rgbShiftBY:0,rgbShiftIntensity:75},
-            halftone:{halfSpacing:4,halfColorMode:'color',halfAngle:45,halfContrast:85,halfSpread:8,halfShape:'line',halfInkColor:'#000000',halfPaperColor:'#ffffff',halfInverted:false}
-        }
-    },
-
-    // ── CREATIVE ──
-    thermal_cam: {
-        name:'Thermal Cam', category:'creative',
-        desc:'Infrared heat vision',
-        effects:{
-            thermal:{thermalIntensity:100,thermalPalette:'iron'},
-            bloom:{bloomIntensity:25,bloomRadius:35,bloomThreshold:45,bloomSpread:50,bloomBlendMode:'additive',bloomExposure:100,bloomAnamorphic:false},
-            vignette:{vigIntensity:40,vigRadius:55,vigColor:'#000000'}
-        }
-    },
-    night_vision: {
-        name:'Night Vision', category:'creative',
-        desc:'Military green phosphor',
-        effects:{
-            thermal:{thermalIntensity:95,thermalPalette:'night'},
-            noise:{noiseIntensity:40,noiseScale:1,noiseColorMode:'mono',noiseAlgo:'random'},
-            scanlines:{scanIntensity:30,scanCount:450,scanVertical:false},
-            vignette:{vigIntensity:75,vigRadius:35,vigColor:'#000000'},
-            grain:{grainIntensity:35,grainSize:8,grainColorMode:'mono'}
-        }
-    },
-    neon_glow: {
-        name:'Neon Glow', category:'creative',
-        desc:'Electric overblown bloom',
-        effects:{
-            bloom:{bloomIntensity:85,bloomRadius:75,bloomThreshold:20,bloomSpread:90,bloomBlendMode:'additive',bloomExposure:130,bloomAnamorphic:false},
-            bricon:{briValue:5,conValue:140,satValue:130},
-            vignette:{vigIntensity:60,vigRadius:45,vigColor:'#000000'}
-        }
-    },
-    dreamy: {
-        name:'Dreamy', category:'creative',
-        desc:'Ethereal halation glow',
-        effects:{
-            bloom:{bloomIntensity:90,bloomRadius:95,bloomThreshold:15,bloomSpread:100,bloomBlendMode:'screen',bloomExposure:135,bloomAnamorphic:true},
-            blursharp:{blursharpAmount:-40},
-            exposure:{exposureEV:0.6},
-            colortemp:{colortempValue:25},
-            colorbal:{colorbalShadowR:10,colorbalShadowG:0,colorbalShadowB:20,colorbalMidR:15,colorbalMidG:5,colorbalMidB:10,colorbalHiR:25,colorbalHiG:15,colorbalHiB:5},
-            bricon:{briValue:5,conValue:80,satValue:75},
-            vignette:{vigIntensity:50,vigRadius:50,vigColor:'#1a0520'}
-        }
-    },
-    psychedelic: {
-        name:'Psychedelic', category:'creative',
-        desc:'Acid-trip color warp',
-        effects:{
-            chroma:{chromaOffset:18,chromaMode:'radial'},
-            wave:{waveAmp:25,waveFreq:4,waveSpeed:3,waveMode:'circular'},
-            bloom:{bloomIntensity:55,bloomRadius:65,bloomThreshold:30,bloomSpread:75,bloomBlendMode:'additive',bloomExposure:115,bloomAnamorphic:false},
-            bricon:{briValue:0,conValue:130,satValue:160}
-        }
-    },
-    cross_process: {
-        name:'Cross Process', category:'creative',
-        desc:'Wrong chemicals, wild colors',
-        effects:{
-            colorbal:{colorbalShadowR:-40,colorbalShadowG:30,colorbalShadowB:55,colorbalMidR:20,colorbalMidG:-15,colorbalMidB:-25,colorbalHiR:50,colorbalHiG:25,colorbalHiB:-40},
-            bricon:{briValue:8,conValue:155,satValue:145},
-            levels:{levelsInBlack:10,levelsInWhite:235,levelsGamma:1.2,levelsOutBlack:10,levelsOutWhite:245},
-            bloom:{bloomIntensity:25,bloomRadius:40,bloomThreshold:40,bloomSpread:50,bloomBlendMode:'additive',bloomExposure:110,bloomAnamorphic:false},
-            grain:{grainIntensity:30,grainSize:10,grainColorMode:'color'},
-            vignette:{vigIntensity:60,vigRadius:45,vigColor:'#050a00'}
-        }
-    },
-    orb: {
-        name:'ORB', category:'creative',
-        desc:'Pulsing radial energy sphere',
-        effects:{
-            radblur:{radblurIntensity:70},
-            bloom:{bloomIntensity:85,bloomRadius:90,bloomThreshold:15,bloomSpread:100,bloomBlendMode:'additive',bloomExposure:140,bloomAnamorphic:false},
-            chroma:{chromaOffset:12,chromaMode:'radial'},
-            duotone:{duoShadow:'#050f05',duoHighlight:'#33ff77',duoIntensity:90},
-            vignette:{vigIntensity:75,vigRadius:35,vigColor:'#000a00'},
-            bricon:{briValue:5,conValue:130,satValue:140}
-        }
-    },
-    underwater: {
-        name:'Underwater', category:'creative',
-        desc:'Deep ocean blue-green murk',
-        effects:{
-            colorbal:{colorbalShadowR:-35,colorbalShadowG:10,colorbalShadowB:50,colorbalMidR:-20,colorbalMidG:15,colorbalMidB:30,colorbalHiR:-10,colorbalHiG:20,colorbalHiB:25},
-            bloom:{bloomIntensity:40,bloomRadius:60,bloomThreshold:35,bloomSpread:70,bloomBlendMode:'additive',bloomExposure:95,bloomAnamorphic:false},
-            wave:{waveAmp:8,waveFreq:2,waveSpeed:1,waveMode:'horizontal'},
-            vignette:{vigIntensity:65,vigRadius:40,vigColor:'#000a15'}
-        }
-    },
-    fisheye_warp: {
-        name:'Fisheye', category:'creative',
-        desc:'Wide-angle lens bulge',
-        effects:{
-            curve:{curveIntensity:70,curveDirection:'fisheye',curveFringe:50},
-            bloom:{bloomIntensity:15,bloomRadius:25,bloomThreshold:55,bloomSpread:35,bloomBlendMode:'additive',bloomExposure:100,bloomAnamorphic:false},
-            vignette:{vigIntensity:60,vigRadius:40,vigColor:'#000000'}
-        }
-    },
-
-    // ── GLITCH ──
-    glitch_art: {
-        name:'Glitch Art', category:'glitch',
-        desc:'Heavy digital corruption',
-        effects:{
-            glitch:{glitchIntensity:65,glitchFreq:45,glitchMode:'shift',glitchChannelShift:85,glitchBlockSize:50,glitchSeed:0,glitchSpeed:70},
-            rgbshift:{rgbShiftRX:10,rgbShiftRY:3,rgbShiftBX:-8,rgbShiftBY:-2,rgbShiftIntensity:90},
-            noise:{noiseIntensity:20,noiseScale:1,noiseColorMode:'color',noiseAlgo:'random'}
-        }
-    },
-    data_corrupt: {
-        name:'Data Corrupt', category:'glitch',
-        desc:'Destroyed file blocks',
-        effects:{
-            glitch:{glitchIntensity:80,glitchFreq:50,glitchMode:'corrupt',glitchChannelShift:90,glitchBlockSize:65,glitchSeed:0,glitchSpeed:50},
-            noise:{noiseIntensity:30,noiseScale:1,noiseColorMode:'color',noiseAlgo:'random'},
-            bricon:{briValue:0,conValue:130,satValue:110}
-        }
-    },
-    pixel_drift: {
-        name:'Pixel Drift', category:'glitch',
-        desc:'Melting downward pixel flow',
-        effects:{
-            glitch:{glitchIntensity:70,glitchFreq:60,glitchMode:'drift',glitchChannelShift:65,glitchBlockSize:40,glitchSeed:0,glitchSpeed:40},
-            bloom:{bloomIntensity:20,bloomRadius:30,bloomThreshold:50,bloomSpread:40,bloomBlendMode:'additive',bloomExposure:100,bloomAnamorphic:false}
-        }
-    },
-    tv_static: {
-        name:'TV Static', category:'glitch',
-        desc:'Dead channel snow',
-        effects:{
-            glitch:{glitchIntensity:75,glitchFreq:70,glitchMode:'static',glitchChannelShift:50,glitchBlockSize:55,glitchSeed:0,glitchSpeed:80},
-            scanlines:{scanIntensity:25,scanCount:350,scanVertical:false},
-            vignette:{vigIntensity:50,vigRadius:50,vigColor:'#000000'}
-        }
-    },
-    slice_n_dice: {
-        name:'Slice & Dice', category:'glitch',
-        desc:'Sliced strips with gaps',
-        effects:{
-            glitch:{glitchIntensity:60,glitchFreq:55,glitchMode:'slice',glitchChannelShift:75,glitchBlockSize:45,glitchSeed:0,glitchSpeed:60},
-            rgbshift:{rgbShiftRX:6,rgbShiftRY:0,rgbShiftBX:-6,rgbShiftBY:0,rgbShiftIntensity:70},
-            bricon:{briValue:0,conValue:115,satValue:90}
-        }
-    },
-    xerox_copy: {
-        name:'Xerox Copy', category:'glitch',
-        desc:'4th-gen photocopy',
-        effects:{
-            xerox:{xeroxContrast:80,xeroxNoise:65,xeroxDarkness:65},
-            paperscan:{paperscanIntensity:45,paperscanFiber:4,paperscanWarmth:15},
-            grain:{grainIntensity:30,grainSize:16,grainColorMode:'mono'}
-        }
-    },
-    emboss_dirt: {
-        name:'Emboss Dirt', category:'glitch',
-        desc:'Textured relief with grit',
-        effects:{
-            emboss:{embossAngle:135,embossStrength:75,embossColor:true},
-            grunge:{grungeTint:'#886644',grungePosterize:3,grungeGrain:70},
-            noise:{noiseIntensity:18,noiseScale:1,noiseColorMode:'mono',noiseAlgo:'random'}
-        }
-    },
-
-    // ── NEW PRESETS ──
-    film_halation: {
-        name:'Film Halation', category:'film',
-        desc:'Red glow bleed on highlights',
-        effects:{
-            bloom:{bloomIntensity:70,bloomRadius:80,bloomThreshold:30,bloomSpread:85,bloomBlendMode:'additive',bloomExposure:120,bloomAnamorphic:false},
-            chroma:{chromaOffset:8,chromaMode:'radial'},
-            colorbal:{colorbalShadowR:0,colorbalShadowG:0,colorbalShadowB:10,colorbalMidR:10,colorbalMidG:0,colorbalMidB:-5,colorbalHiR:35,colorbalHiG:-5,colorbalHiB:-15},
-            grain:{grainIntensity:35,grainSize:8,grainColorMode:'color'},
-            levels:{levelsInBlack:10,levelsInWhite:235,levelsGamma:0.95,levelsOutBlack:5,levelsOutWhite:248},
-            vignette:{vigIntensity:60,vigRadius:42,vigColor:'#0a0000'}
-        }
-    },
-    cyberpunk: {
-        name:'Cyberpunk', category:'creative',
-        desc:'Neon-soaked dystopia',
-        effects:{
-            gradmap:{gradColor1:'#000011',gradColor2:'#ff0066',gradColor3:'#6600ff',gradMidpoint:40,gradIntensity:60},
-            bloom:{bloomIntensity:75,bloomRadius:70,bloomThreshold:20,bloomSpread:85,bloomBlendMode:'additive',bloomExposure:125,bloomAnamorphic:true},
-            chroma:{chromaOffset:10,chromaMode:'radial'},
-            bricon:{briValue:0,conValue:145,satValue:140},
-            scanlines:{scanIntensity:15,scanCount:300,scanVertical:false},
-            vignette:{vigIntensity:65,vigRadius:40,vigColor:'#0a0015'}
-        }
-    },
-    analog_tv: {
-        name:'Analog TV', category:'retro',
-        desc:'Warm 70s broadcast signal',
-        effects:{
-            ntsc:{ntscChromaBleed:60,ntscInstability:40,ntscNoise:30,ntscRolling:false},
-            crt:{crtScanWeight:3,crtCurvature:35,crtGlow:60,crtChroma:4,crtStatic:15,crtPhosphor:'aperture'},
-            colortemp:{colortempValue:20},
-            bloom:{bloomIntensity:25,bloomRadius:35,bloomThreshold:45,bloomSpread:50,bloomBlendMode:'screen',bloomExposure:100,bloomAnamorphic:false},
-            vignette:{vigIntensity:55,vigRadius:45,vigColor:'#050200'}
-        }
-    },
-    lomography: {
-        name:'Lomo', category:'film',
-        desc:'Oversaturated tunnel-vision',
-        effects:{
-            bricon:{briValue:5,conValue:150,satValue:170},
-            colortemp:{colortempValue:15},
-            levels:{levelsInBlack:25,levelsInWhite:230,levelsGamma:1.05,levelsOutBlack:0,levelsOutWhite:250},
-            bloom:{bloomIntensity:30,bloomRadius:40,bloomThreshold:40,bloomSpread:55,bloomBlendMode:'additive',bloomExposure:105,bloomAnamorphic:false},
-            vignette:{vigIntensity:85,vigRadius:30,vigColor:'#000000'},
-            grain:{grainIntensity:30,grainSize:8,grainColorMode:'color'}
-        }
-    },
-    ink_wash: {
-        name:'Ink Wash', category:'creative',
-        desc:'Sumi-e watercolor dissolve',
-        effects:{
-            duotone:{duoShadow:'#0a0a0a',duoHighlight:'#e8e0d0',duoIntensity:100},
-            levels:{levelsInBlack:20,levelsInWhite:210,levelsGamma:0.7,levelsOutBlack:10,levelsOutWhite:240},
-            grain:{grainIntensity:50,grainSize:18,grainColorMode:'mono'},
-            blursharp:{blursharpAmount:-15},
-            vignette:{vigIntensity:45,vigRadius:55,vigColor:'#0a0800'}
-        }
-    },
-    matrix: {
-        name:'Matrix', category:'retro',
-        desc:'Digital rain phosphor green',
-        effects:{
-            gradmap:{gradColor1:'#000000',gradColor2:'#00ff41',gradColor3:'#003300',gradMidpoint:35,gradIntensity:90},
-            scanlines:{scanIntensity:30,scanCount:400,scanVertical:false},
-            bloom:{bloomIntensity:50,bloomRadius:55,bloomThreshold:25,bloomSpread:70,bloomBlendMode:'additive',bloomExposure:110,bloomAnamorphic:false},
-            noise:{noiseIntensity:20,noiseScale:1,noiseColorMode:'mono',noiseAlgo:'random'},
-            vignette:{vigIntensity:60,vigRadius:40,vigColor:'#000500'}
-        }
-    }
-};
-
+// FX_PRESETS and its shelves live in hod-presets.js.
 // ── Effect tile metadata (tones + subtitle for card previews) ──
 const FX_TILE_META = {
     sepia:     { subtitle:'Warm wash',       tones:['186, 112, 76','91, 51, 35'] },
@@ -1228,6 +862,12 @@ const FX_TILE_META = {
     stretch:   { subtitle:'Rubber band',     tones:['200, 100, 50','50, 100, 200'] },
     mirror:    { subtitle:'Axis reflect',    tones:['139, 69, 232','139, 69, 232'] },
     kaleid:    { subtitle:'Kaleidoscope',    tones:['255, 100, 200','100, 200, 255'] },
+    depthecho: { subtitle:'Depth Echo', tones:['6, 69, 55','111, 247, 172'] },
+    gestures: { subtitle:'Borrowed Gestures', tones:['27, 37, 70','238, 146, 86'] },
+    thermalwave: { subtitle:'Thermal Wave', tones:['26, 19, 89','38, 211, 246'] },
+    bluecarbon: { subtitle:'Blue Carbon', tones:['12, 23, 164','224, 216, 191'] },
+    cityblocks: { subtitle:'City Blocks', tones:['48, 36, 63','192, 132, 96'] },
+    outline:   { subtitle:'Ink Outline', tones:['35, 25, 50','197, 178, 164'] },
     feedback:  { subtitle:'Echo loop',       tones:['139, 69, 232','0, 184, 148'] },
     timewarp:  { subtitle:'Frame blend',     tones:['116, 185, 255','200, 100, 255'] },
     flowfield: { subtitle:'Vector flow',     tones:['0, 184, 148','100, 50, 200'] },
@@ -1376,7 +1016,8 @@ const FX_UI_CONFIG = {
          opts:[{v:'bw',l:'B&W'},{v:'color',l:'COLOR'}]},
         {type:'slider',sid:'slider-atkinson-threshold',vid:'val-atkinson-threshold',label:'Threshold',min:0,max:255,step:1,setter:v=>atkinsonThreshold=v},
         {type:'slider',sid:'slider-atkinson-spread',vid:'val-atkinson-spread',label:'Spread',min:0,max:100,step:1,setter:v=>atkinsonSpread=v},
-        {type:'slider',sid:'slider-atkinson-strength',vid:'val-atkinson-strength',label:'Strength',min:0,max:100,step:1,setter:v=>atkinsonStrength=v}
+        {type:'slider',sid:'slider-atkinson-strength',vid:'val-atkinson-strength',label:'Strength',min:0,max:100,step:1,setter:v=>atkinsonStrength=v},
+        {type:'slider',sid:'slider-atkinson-pixel',vid:'val-atkinson-pixel',label:'Pixel size',min:1,max:6,step:1,setter:v=>atkinsonPixel=v}
     ]},
     halftone: { label:'Halftone', hasRandomize:true, controls:[
         {type:'slider',sid:'slider-half-spacing',vid:'val-half-spacing',label:'Dot Size',min:3,max:20,step:1,setter:v=>halfSpacing=v},
@@ -1427,6 +1068,8 @@ const FX_UI_CONFIG = {
     ]},
     ascii: { label:'ASCII', controls:[
         {type:'slider',sid:'slider-ascii-cell',vid:'val-ascii-cell',label:'Cell Size',min:4,max:24,step:1,setter:v=>asciiCellSize=v},
+        {type:'slider',sid:'slider-ascii-contrast',vid:'val-ascii-contrast',label:'Contrast',min:50,max:300,step:5,setter:v=>asciiContrast=v},
+        {type:'slider',sid:'slider-ascii-edges',vid:'val-ascii-edges',label:'Edges',min:0,max:100,step:1,setter:v=>asciiEdges=v},
         {type:'selector',cid:'ascii-charset-buttons',label:'Charset',setter:v=>asciiCharSet=v,
          opts:[{v:'classic',l:'CLASSIC'},{v:'blocks',l:'BLOCKS'},{v:'dots',l:'DOTS'},{v:'binary',l:'BINARY'},{v:'braille',l:'BRAILLE'},{v:'symbols',l:'SYMBOLS'},{v:'katakana',l:'KATA'}]},
         {type:'selector',cid:'ascii-color-buttons',label:'Color',setter:v=>asciiColorMode=v,
@@ -1501,12 +1144,12 @@ const FX_UI_CONFIG = {
         {type:'slider',sid:'slider-rgbgain-r',vid:'val-rgbgain-r',label:'Red',min:0,max:200,step:1,setter:v=>rgbGainR=v},
         {type:'slider',sid:'slider-rgbgain-g',vid:'val-rgbgain-g',label:'Green',min:0,max:200,step:1,setter:v=>rgbGainG=v},
         {type:'slider',sid:'slider-rgbgain-b',vid:'val-rgbgain-b',label:'Blue',min:0,max:200,step:1,setter:v=>rgbGainB=v},
-        {type:'slider',sid:'slider-rgbgain-gamma',vid:'val-rgbgain-gamma',label:'Gamma',min:2,max:50,step:1,setter:v=>rgbGainGamma=v/10}
+        {type:'slider',sid:'slider-rgbgain-gamma',vid:'val-rgbgain-gamma',label:'Gamma',min:2,max:50,step:1,scale:10,setter:v=>rgbGainGamma=v/10}
     ]},
     levels: { label:'Levels', hasRandomize:true, controls:[
         {type:'slider',sid:'slider-levels-inblack',vid:'val-levels-inblack',label:'In Black',min:0,max:255,step:1,setter:v=>levelsInBlack=v},
         {type:'slider',sid:'slider-levels-inwhite',vid:'val-levels-inwhite',label:'In White',min:0,max:255,step:1,setter:v=>levelsInWhite=v},
-        {type:'slider',sid:'slider-levels-gamma',vid:'val-levels-gamma',label:'Gamma',min:2,max:50,step:1,setter:v=>levelsGamma=v/10},
+        {type:'slider',sid:'slider-levels-gamma',vid:'val-levels-gamma',label:'Gamma',min:2,max:50,step:1,scale:10,setter:v=>levelsGamma=v/10},
         {type:'slider',sid:'slider-levels-outblack',vid:'val-levels-outblack',label:'Out Black',min:0,max:255,step:1,setter:v=>levelsOutBlack=v},
         {type:'slider',sid:'slider-levels-outwhite',vid:'val-levels-outwhite',label:'Out White',min:0,max:255,step:1,setter:v=>levelsOutWhite=v}
     ]},
@@ -1532,14 +1175,14 @@ const FX_UI_CONFIG = {
     modulate: { label:'Modulate', hasRandomize:true, controls:[
         {type:'slider',sid:'slider-modulate-freq',vid:'val-modulate-freq',label:'Frequency',min:1,max:50,step:1,setter:v=>modulateFreq=v},
         {type:'slider',sid:'slider-modulate-amp',vid:'val-modulate-amp',label:'Amplitude',min:1,max:100,step:1,setter:v=>modulateAmp=v},
-        {type:'slider',sid:'slider-modulate-speed',vid:'val-modulate-speed',label:'Speed',min:0,max:50,step:1,setter:v=>modulateSpeed=v/10},
+        {type:'slider',sid:'slider-modulate-speed',vid:'val-modulate-speed',label:'Speed',min:0,max:50,step:1,scale:10,setter:v=>modulateSpeed=v/10},
         {type:'selector',cid:'modulate-dir-buttons',label:'Direction',setter:v=>modulateDir=v,
          opts:[{v:'horizontal',l:'HORIZ'},{v:'vertical',l:'VERT'},{v:'both',l:'BOTH'}]}
     ]},
     ripple: { label:'Ripple', hasRandomize:true, controls:[
         {type:'slider',sid:'slider-ripple-freq',vid:'val-ripple-freq',label:'Frequency',min:1,max:20,step:1,setter:v=>rippleFreq=v},
         {type:'slider',sid:'slider-ripple-amp',vid:'val-ripple-amp',label:'Amplitude',min:1,max:50,step:1,setter:v=>rippleAmp=v},
-        {type:'slider',sid:'slider-ripple-speed',vid:'val-ripple-speed',label:'Speed',min:0,max:50,step:1,setter:v=>rippleSpeed=v/10},
+        {type:'slider',sid:'slider-ripple-speed',vid:'val-ripple-speed',label:'Speed',min:0,max:50,step:1,scale:10,setter:v=>rippleSpeed=v/10},
         {type:'slider',sid:'slider-ripple-damping',vid:'val-ripple-damping',label:'Damping',min:0,max:100,step:1,setter:v=>rippleDamping=v}
     ]},
     swirl: { label:'Swirl', hasRandomize:true, controls:[
@@ -1569,7 +1212,7 @@ const FX_UI_CONFIG = {
     elgrid: { label:'Elastic Grid', hasRandomize:true, controls:[
         {type:'slider',sid:'slider-elgrid-size',vid:'val-elgrid-size',label:'Grid Size',min:4,max:32,step:1,setter:v=>elgridSize=v},
         {type:'slider',sid:'slider-elgrid-warp',vid:'val-elgrid-warp',label:'Warp',min:1,max:100,step:1,setter:v=>elgridWarp=v},
-        {type:'slider',sid:'slider-elgrid-speed',vid:'val-elgrid-speed',label:'Speed',min:0,max:50,step:1,setter:v=>elgridSpeed=v/10},
+        {type:'slider',sid:'slider-elgrid-speed',vid:'val-elgrid-speed',label:'Speed',min:0,max:50,step:1,scale:10,setter:v=>elgridSpeed=v/10},
         {type:'toggle',tid:'elgrid-animated-toggle',label:'Animate',setter:v=>elgridAnimated=v}
     ]},
     printstamp: { label:'Print Stamp', hasRandomize:true, controls:[
@@ -1612,11 +1255,15 @@ const FX_UI_CONFIG = {
         {type:'slider',sid:'slider-grunge-grain',vid:'val-grunge-grain',label:'Grain',min:0,max:100,step:1,setter:v=>grungeGrain=v}
     ]},
     datamosh: { label:'Datamosh', hasRandomize:true, controls:[
-        {type:'selector',cid:'datamosh-mode-buttons',label:'Mode',setter:v=>datamoshMode=v,
+        {type:'selector',cid:'datamosh-style-buttons',label:'Style',setter:v=>datamoshStyle=v,
+         opts:[{v:'classic',l:'Classic'},{v:'live',l:'Live'}]},
+        {when:()=>datamoshStyle==='classic',type:'selector',cid:'datamosh-mode-buttons',label:'Mode',setter:v=>datamoshMode=v,
          opts:[{v:'melt',l:'MELT'},{v:'shatter',l:'SHATTER'}]},
-        {type:'slider',sid:'slider-datamosh-decay',vid:'val-datamosh-decay',label:'Decay',min:0,max:100,step:1,setter:v=>datamoshDecay=v},
-        {type:'slider',sid:'slider-datamosh-threshold',vid:'val-datamosh-threshold',label:'Threshold',min:0,max:100,step:1,setter:v=>datamoshThreshold=v},
-        {type:'slider',sid:'slider-datamosh-intensity',vid:'val-datamosh-intensity',label:'Intensity',min:5,max:100,step:1,setter:v=>datamoshIntensity=v}
+        {when:()=>datamoshStyle==='classic',type:'slider',sid:'slider-datamosh-decay',vid:'val-datamosh-decay',label:'Decay',min:0,max:100,step:1,setter:v=>datamoshDecay=v},
+        {when:()=>datamoshStyle==='classic',type:'slider',sid:'slider-datamosh-threshold',vid:'val-datamosh-threshold',label:'Threshold',min:0,max:100,step:1,setter:v=>datamoshThreshold=v},
+        {when:()=>datamoshStyle==='classic',type:'slider',sid:'slider-datamosh-intensity',vid:'val-datamosh-intensity',label:'Intensity',min:5,max:100,step:1,setter:v=>datamoshIntensity=v},
+        {type:'slider',when:()=>datamoshStyle==='live',sid:'slider-datamosh-drag',vid:'val-datamosh-drag',label:'Drag',min:0,max:100,step:1,setter:v=>datamoshDrag=v},
+        {type:'slider',when:()=>datamoshStyle==='live',sid:'slider-datamosh-hold',vid:'val-datamosh-hold',label:'Hold (s)',min:0.3,max:2.3,step:0.01,setter:v=>datamoshHold=v}
     ]},
     pxsortgpu: { label:'Pixel Sort GPU', controls:[
         {type:'slider',sid:'slider-pxsortgpu-lo',vid:'val-pxsortgpu-lo',label:'Low',min:0,max:255,step:1,setter:v=>pxsortgpuLo=v},
@@ -1649,7 +1296,7 @@ const FX_UI_CONFIG = {
         {type:'selector',cid:'automata-rule-buttons',label:'Rule',setter:v=>automataRule=v,
          opts:[{v:'decay',l:'DECAY'},{v:'crystal',l:'CRYSTAL'},{v:'conway',l:'CONWAY'},{v:'growth',l:'GROWTH'}]},
         {type:'slider',sid:'slider-automata-speed',vid:'val-automata-speed',label:'Speed',min:1,max:10,step:1,setter:v=>automataSpeed=v},
-        {type:'slider',sid:'slider-automata-threshold',vid:'val-automata-threshold',label:'Threshold',min:20,max:230,step:5,setter:v=>automataThreshold=v}
+        {type:'slider',sid:'slider-automata-threshold',vid:'val-automata-threshold',label:'Threshold',min:20,max:230,step:1,setter:v=>automataThreshold=v}
     ]},
     pixelflow: { label:'Pixel Flow', controls:[
         {type:'slider',sid:'slider-flow-angle',vid:'val-flow-angle',label:'Angle',min:0,max:360,step:5,setter:v=>flowAngle=v},
@@ -1660,16 +1307,55 @@ const FX_UI_CONFIG = {
         {type:'slider',sid:'slider-kaleid-seg',vid:'val-kaleid-seg',label:'Segments',min:2,max:32,step:1,setter:v=>kaleidSegments=v},
         {type:'slider',sid:'slider-kaleid-rot',vid:'val-kaleid-rot',label:'Rotation',min:0,max:360,step:1,setter:v=>kaleidRotation=v}
     ]},
+    depthecho: { label:'Depth Echo', hasRandomize:true, controls:[
+        {type:'slider',sid:'slider-depthecho-echodistance',vid:'val-depthecho-echodistance',label:'Distance',min:0,max:100,step:1,setter:v=>echoDistance=v},
+        {type:'selector',cid:'depthecho-echodrift-buttons',label:'Drift',setter:v=>echoDrift=v,opts:[{v:'off',l:'Off'},{v:'swing',l:'Back and forth'}]},
+        {type:'slider',sid:'slider-depthecho-echospeed',vid:'val-depthecho-echospeed',label:'Drift speed',min:0,max:100,step:1,setter:v=>echoSpeed=v}
+    ]},
+    gestures: { label:'Borrowed Gestures', hasRandomize:true, controls:[
+        {type:'slider',sid:'slider-gestures-gesturespread',vid:'val-gestures-gesturespread',label:'Spread',min:0,max:100,step:1,setter:v=>gestureSpread=v},
+        {type:'slider',sid:'slider-gestures-gesturegap',vid:'val-gestures-gesturegap',label:'Time gap (ms)',min:70,max:320,step:10,setter:v=>gestureGap=v},
+        {type:'selector',cid:'gestures-gesturekey-buttons',label:'Cutout',setter:v=>gestureKey=v,opts:[{v:'person',l:'Person'},{v:'shadow',l:'Shadow'}]}
+    ]},
+    thermalwave: { label:'Thermal Wave', hasRandomize:true, controls:[
+        {type:'slider',sid:'slider-thermalwave-wavetrace',vid:'val-thermalwave-wavetrace',label:'Trace height',min:0,max:100,step:1,setter:v=>waveTrace=v},
+        {type:'slider',sid:'slider-thermalwave-wavetrail',vid:'val-thermalwave-wavetrail',label:'Trail',min:0,max:100,step:1,setter:v=>waveTrail=v}
+    ]},
+    bluecarbon: { label:'Blue Carbon', hasRandomize:true, controls:[
+        {type:'slider',sid:'slider-bluecarbon-carbonspread',vid:'val-bluecarbon-carbonspread',label:'Spread',min:0,max:100,step:1,setter:v=>carbonSpread=v},
+        {type:'slider',sid:'slider-bluecarbon-carbontrail',vid:'val-bluecarbon-carbontrail',label:'Trail',min:0,max:6,step:1,setter:v=>carbonTrail=v}
+    ]},
+    cityblocks: { label:'City Blocks', hasRandomize:true, controls:[
+        {type:'slider',sid:'slider-cityblocks-blockheight',vid:'val-cityblocks-blockheight',label:'Height',min:0,max:100,step:1,setter:v=>blockHeight=v},
+        {type:'slider',sid:'slider-cityblocks-blocktilt',vid:'val-cityblocks-blocktilt',label:'Tilt',min:-45,max:45,step:1,setter:v=>blockTilt=v},
+        {type:'selector',cid:'cityblocks-blocksway-buttons',label:'Sway',setter:v=>blockSway=v,opts:[{v:'off',l:'Off'},{v:'on',l:'On'}]}
+    ]},
+    outline: { label:'Ink Outline', hasRandomize:true, controls:[
+        {type:'slider',sid:'slider-outline-weight',vid:'val-outline-weight',label:'Weight',min:0,max:100,step:1,setter:v=>outlineWeight=v},
+        {type:'color',cid:'outline-ink',hid:'outline-ink-hex',label:'Ink colour',setter:v=>outlineInk=v},
+        {type:'color',cid:'outline-paper',hid:'outline-paper-hex',label:'Paper colour',setter:v=>outlinePaper=v}
+    ]},
     feedback: { label:'Feedback', hasRandomize:true, controls:[
-        {type:'slider',sid:'slider-feedback-decay',vid:'val-feedback-decay',label:'Trail',min:10,max:98,step:1,setter:v=>feedbackDecay=v},
-        {type:'slider',sid:'slider-feedback-zoom',vid:'val-feedback-zoom',label:'Zoom',min:0,max:20,step:1,setter:v=>feedbackZoom=v},
-        {type:'slider',sid:'slider-feedback-rot',vid:'val-feedback-rot',label:'Spin',min:-10,max:10,step:1,setter:v=>feedbackRotation=v},
-        {type:'slider',sid:'slider-feedback-hue',vid:'val-feedback-hue',label:'Hue Shift',min:0,max:360,step:5,setter:v=>feedbackHueShift=v}
+        {type:'selector',cid:'feedback-style-buttons',label:'Style',setter:v=>feedbackStyle=v,
+         opts:[{v:'classic',l:'Classic'},{v:'subject',l:'Subject trail'}]},
+        {when:()=>feedbackStyle==='classic',type:'slider',sid:'slider-feedback-decay',vid:'val-feedback-decay',label:'Trail',min:10,max:98,step:1,setter:v=>feedbackDecay=v},
+        {when:()=>feedbackStyle==='classic',type:'slider',sid:'slider-feedback-zoom',vid:'val-feedback-zoom',label:'Zoom',min:0,max:20,step:1,setter:v=>feedbackZoom=v},
+        {when:()=>feedbackStyle==='classic',type:'slider',sid:'slider-feedback-rot',vid:'val-feedback-rot',label:'Spin',min:-10,max:10,step:1,setter:v=>feedbackRotation=v},
+        {when:()=>feedbackStyle==='classic',type:'slider',sid:'slider-feedback-hue',vid:'val-feedback-hue',label:'Hue Shift',min:0,max:360,step:5,setter:v=>feedbackHueShift=v},
+        {type:'slider',when:()=>feedbackStyle==='subject',sid:'slider-feedback-halflife',vid:'val-feedback-halflife',label:'Half-life (s)',min:0.15,max:2,step:0.01,setter:v=>feedbackHalfLife=v},
+        {type:'slider',when:()=>feedbackStyle==='subject',sid:'slider-feedback-drift',vid:'val-feedback-drift',label:'Drift',min:-75,max:75,step:1,setter:v=>feedbackDrift=v}
     ]},
     timewarp: { label:'Time Warp', controls:[
-        {type:'slider',sid:'slider-timewarp-speed',vid:'val-timewarp-speed',label:'Speed',min:5,max:100,step:5,setter:v=>timewarpSpeed=v},
+        {type:'selector',cid:'timewarp-mode-buttons',label:'Mode',setter:v=>timewarpMode=v,
+         opts:[{v:'sweep',l:'Sweep'},{v:'delay',l:'Delay'}]},
+        {type:'slider',when:()=>timewarpMode==='sweep',sid:'slider-timewarp-speed',vid:'val-timewarp-speed',label:'Speed',min:5,max:100,step:5,setter:v=>timewarpSpeed=v},
         {type:'selector',cid:'timewarp-dir-buttons',label:'Direction',setter:v=>timewarpDir=v,
-         opts:[{v:'horizontal',l:'HORIZ'},{v:'vertical',l:'VERT'}]}
+         opts:[{v:'horizontal',l:'HORIZ'},{v:'vertical',l:'VERT'}]},
+        {type:'slider',when:()=>timewarpMode==='delay',sid:'slider-timewarp-history',vid:'val-timewarp-history',label:'History (s)',min:0,max:2,step:.01,setter:v=>timewarpHistory=v},
+        {type:'selector',when:()=>timewarpMode==='delay',cid:'timewarp-map-buttons',label:'Map',setter:v=>timewarpMap=v,
+         opts:[{v:'straight',l:'Straight'},{v:'wave',l:'Wave'},{v:'radial',l:'Radial'},{v:'delta',l:'Time Delta'}]},
+        {type:'slider',when:()=>timewarpMode==='delay' && ['wave','delta'].includes(timewarpMap),sid:'slider-timewarp-depth',vid:'val-timewarp-depth',label:'Wave depth',min:0,max:100,step:1,setter:v=>timewarpDepth=v},
+        {type:'slider',when:()=>timewarpMode==='delay',sid:'slider-timewarp-split',vid:'val-timewarp-split',label:'Colour split',min:0,max:100,step:1,setter:v=>timewarpSplit=v}
     ]},
     flowfield: { label:'Flow Field', hasRandomize:true, controls:[
         {type:'slider',sid:'slider-flowfield-scale',vid:'val-flowfield-scale',label:'Scale',min:1,max:20,step:1,setter:v=>flowfieldScale=v},
@@ -1723,7 +1409,7 @@ const FX_HANDS_SYNC_DEFAULTS = {
 
 function getEnergyForBand(band) {
     switch(band) {
-        case 'kick': return smoothBass;
+        case 'kick': return bandDetectors.kick.intensity;
         case 'bass': return smoothBass;
         case 'vocal': return smoothMid;
         case 'hats': return smoothTreble;
@@ -1738,12 +1424,17 @@ let mediaRecorder = null;
 let recordedChunks = [];
 let isRecording = false;
 let lastRecordedBlob = null;
+let lastRecordedSong = null;   // the orbit song a recording was made to (never inside the file)
+let lastRecordedSavedAs = '';   // name of the file a take was written to while recording, if any
+let recordingPacer = null;   // Render Settings frame rate: decides which screen frames go into the recording
 let lastRecordedExt = 'webm';
 let recordingAudioDest = null;
 let recordingCanvas = null;
 let recordingCtx = null;
 let recordingStartTime = 0;
 let recordingVideoTrack = null;
+let recordingPending = false;   // the save-file picker is open; Record waits for it
+let recordingStopNote = '';     // why a take stopped by itself (memory limit, file error)
 
 // Audio base values (snapshot of params when sync turns on)
 let audioBaseValues = {};
@@ -1834,9 +1525,9 @@ let beatDecayValue = 0.82;
 let floatFreqData = null;
 let prevFloatFreqData = null;
 let bandDetectors = {
-    kick:  { low: 40, high: 200,    fluxHistory: [], lastBeat: 0, intensity: 0, cooldown: 200, decay: 0.82 },
-    snare: { low: 200, high: 5000,  fluxHistory: [], lastBeat: 0, intensity: 0, cooldown: 120, decay: 0.82 },
-    hat:   { low: 6000, high: 20000, fluxHistory: [], lastBeat: 0, intensity: 0, cooldown: 60,  decay: 0.65, hfc: true }
+    kick:  { low: 40, high: 200,    fluxHistory: [], lastBeat: -Infinity, intensity: 0, cooldown: 200 },
+    snare: { low: 200, high: 5000,  fluxHistory: [], lastBeat: -Infinity, intensity: 0, cooldown: 120 },
+    hat:   { low: 6000, high: 20000, fluxHistory: [], lastBeat: -Infinity, intensity: 0, cooldown: 60, hfc: true }
 };
 const FLUX_HISTORY_SIZE = 43;
 const FLUX_SENSITIVITY = 1.5;
@@ -1939,6 +1630,10 @@ function setup() {
 
     // Live projection must keep rendering when another app covers Chrome.
     document.addEventListener('visibilitychange', _syncProjectionRenderMode);
+    // Any mouse, touch, key or wheel wakes the studio from rest (see _updateStudioRest).
+    for (const type of ['pointermove', 'pointerdown', 'keydown', 'wheel', 'input']) {
+        window.addEventListener(type, _noteStudioInput, { capture: true, passive: true });
+    }
 
     background(0);
     textFont('Helvetica Neue');
@@ -2041,6 +1736,7 @@ function setup() {
     setupAudioUIListeners();
     setupTimelineUIListeners();
     setupMaskUIListeners();
+    window.HODWorkspace?.start();
 
     updateButtonStates();
     currentParam = navOrder[0];
@@ -2060,7 +1756,22 @@ function updateZoomUI() {
     if (zs) zs.value = zoomSmooth ? zoomTargetLevel : vidZoom;
 }
 
+// Crossfade between sequence clips: the outgoing clip, fitted into the frame, over the incoming one.
+function drawClipFade() {
+    const fade = window.HODSequence?.fadeLayer();
+    if (!fade || !fade.el.videoWidth) return;
+    const r = fade.el.videoWidth / fade.el.videoHeight;
+    let w = frameW, h = frameW / r;
+    if (h > frameH) { h = frameH; w = frameH * r; }
+    const ctx = drawingContext;
+    ctx.save();
+    ctx.globalAlpha = fade.alpha;
+    ctx.drawImage(fade.el, frameX + (frameW - w) / 2, frameY + (frameH - h) / 2, w, h);
+    ctx.restore();
+}
+
 function draw() {
+    _updateStudioRest();
     background(0);
     _vizRecordQueue.length = 0;
     paramOwner.fill(PARAM_SRC_USER);
@@ -2074,6 +1785,7 @@ function draw() {
     }
 
     if (videoLoaded && videoEl) {
+        window.HODSequence?.tick();   // a trimmed clip hands over at its out point
         if (videoEl.width === 0) return;
 
         let videoRatio = videoEl.width / videoEl.height;
@@ -2081,18 +1793,26 @@ function draw() {
         let dispH = height;
 
         // Reserve space for timeline if visible (use cached height to avoid per-frame reflow)
-        if (window._cachedTimelineHeight > 0) {
+        if (!window.HODWorkspace && window._cachedTimelineHeight > 0) {
             dispH -= window._cachedTimelineHeight + 20; // +20 for bottom gap
         }
 
         // Fit video into available space (base size before zoom)
+        const _frameRatio = window.HODSequence?.many ? HODSequence.frameRatio : 0;
+        const _outerRatio = _frameRatio || videoRatio;
         let baseW, baseH;
-        if ((dispW / dispH) > videoRatio) {
+        if ((dispW / dispH) > _outerRatio) {
             baseH = dispH;
-            baseW = baseH * videoRatio;
+            baseW = baseH * _outerRatio;
         } else {
             baseW = dispW;
-            baseH = baseW / videoRatio;
+            baseH = baseW / _outerRatio;
+        }
+        const frameBaseW = baseW, frameBaseH = baseH;
+        // A clip of another shape sits inside the frame, centred, with bars.
+        if (_frameRatio && Math.abs(_frameRatio - videoRatio) > 0.001) {
+            if (videoRatio > _frameRatio) baseH = baseW / videoRatio;
+            else baseW = baseH * videoRatio;
         }
 
         // ── Ken Burns: animate zoom and pan cinematically
@@ -2146,7 +1866,16 @@ function draw() {
         videoH = baseH * vidZoom;
         videoX = (dispW - videoW) / 2 + vidPanX;
         videoY = (dispH - videoH) / 2 + vidPanY;
+        frameW = frameBaseW * vidZoom;
+        frameH = frameBaseH * vidZoom;
+        frameX = (dispW - frameW) / 2 + vidPanX;
+        frameY = (dispH - frameH) / 2 + vidPanY;
 
+        // Bars around a sequence clip of another shape: clear them, or the last
+        // clip's picture would stay there.
+        if (frameW - videoW > 0.5 || frameH - videoH > 0.5) {
+            push(); noStroke(); fill(0); rect(frameX, frameY, frameW, frameH); pop();
+        }
         // Mirror only front-facing webcam (not external/rear cameras)
         if (usingWebcam && _currentFacingMode === 'user') {
             push();
@@ -2156,6 +1885,35 @@ function draw() {
             pop();
         } else {
             image(videoEl, videoX, videoY, videoW, videoH);
+            drawClipFade();
+        }
+
+        const delayOn = masterFxEnabled && fxMasterOpacity > 0 && timewarpMode === 'delay' &&
+            activeEffects.has('timewarp') && !hiddenEffects.has('timewarp');
+        const delayTimeline = timelineSegments.some(s => s.effect === 'timewarp' && s.params?.timewarpMode === 'delay');
+        const motionIds = [];
+        const motionTime = timelineSegments.length ?
+            (tlRulerMode === 'audio' && audioElement && audioLoaded ? audioElement.currentTime : seqTime()) : 0;
+        const needsMotion = (id,mode,field,value) =>
+            (mode && ((masterFxEnabled && fxMasterOpacity > 0 && activeEffects.has(id) && !hiddenEffects.has(id)) ||
+            globalThis.HODLooks?.selected === id)) ||
+            timelineSegments.some(s => s.effect === id && motionTime >= s.startTime && motionTime < s.endTime && (!field || s.params?.[field] === value));
+        for (const [id,study] of Object.entries(BODY_EFFECTS)) if (study.on?.() !== false && needsMotion(id,true)) motionIds.push(id);
+        if (needsMotion('outline',true)) motionIds.push('outline');
+        if (needsMotion('feedback',feedbackStyle === 'subject','feedbackStyle','subject')) motionIds.push('feedback');
+        if (needsMotion('datamosh',datamoshStyle === 'live','datamoshStyle','live')) motionIds.push('datamosh');
+        if (motionIds.length || shaderFX.motion?.size || delayOn || delayTimeline || (globalThis.HODLooks?.selected === 'timewarp' && timewarpMode === 'delay')) {
+            const crop = [width,height,videoX,videoY,videoW,videoH,_currentFacingMode].join(',');
+            if (shaderFX.ready) shaderFX.resize(p5Canvas.width,p5Canvas.height);
+            shaderFX.beginFrame(videoEl.elt, usingWebcam, crop, delayOn && activeEffects.size === 1 &&
+                !fxLayerAll && !timelineSegments.length && !HODPatch.isActive() && !globalThis.HODLooks?.active);
+            shaderFX.prepareMotion(motionIds);
+            if (!shaderFX.ready || !shaderFX.enabled) shaderFX.delayWarning = 'Effect bypassed. WebGL 2 is unavailable.';
+        } else if (shaderFX.clock?.video) {
+            shaderFX.clearDelay();
+            shaderFX.dropPerson();
+            shaderFX.carried = null;
+            delayNotice('');
         }
 
         // MASK AI segmentation overlay — brief flash on selection
@@ -2230,8 +1988,28 @@ function draw() {
             pop();
         }
 
+        window.HODScenes?.trackChanged(currentMode);
+        // Sample once before either renderer so CPU, Patch and GPU all see
+        // the same gesture and beat on the same frame, even at zero opacity.
+        if (typeof detectHands === 'function') detectHands();
+        window.HODLayers?.begin();
+        if (typeof applyPerEffectAudioSync === 'function') applyPerEffectAudioSync();
+        if (typeof applyPerEffectHandsSync === 'function') applyPerEffectHandsSync();
+
+        window.HODFrame?.step();
+        // Once people put layers in their own order, that order decides what is drawn when.
+        const layered = !!window.HODLayers?.ordered;
+        if (layered) {
+            window.HODFrame?.before(drawingContext);
+            HODLayers.below(drawingContext, _applySplitSideFx);
+            if (timelineSegments.length > 0 && fxMasterOpacity > 0) _applySplitSideFx(() => {
+                try { applyTimelineEffects(); } catch(e) { console.warn('Timeline FX error:', e); }
+            });
+        }
         // VIDEO mode: apply effects to video only (before blobs)
-        if (!fxLayerAll && fxMasterOpacity > 0) {
+        if (!layered && !fxLayerAll && fxMasterOpacity > 0) {
+            window.HODFrame?.before(drawingContext);
+            window.HODPoints?.beforeFx(drawingContext);
             // Snapshot pre-FX canvas for opacity blending
             if (fxMasterOpacity < 1.0) {
                 if (!_fxOpacityBuf || _fxOpacityBuf.width !== drawingContext.canvas.width || _fxOpacityBuf.height !== drawingContext.canvas.height) {
@@ -2244,8 +2022,6 @@ function draw() {
             _applySplitSideFx(() => {
                 try { applyActiveEffects(); } catch(e) { console.warn('FX error:', e); }
                 try { if (timelineSegments.length > 0) applyTimelineEffects(); } catch(e) { console.warn('Timeline FX error:', e); }
-                if (typeof applyPerEffectAudioSync === 'function') applyPerEffectAudioSync();
-                if (typeof applyPerEffectHandsSync === 'function') applyPerEffectHandsSync();
             });
             // GPU shader pipeline — apply with its own split-side clipping
             _applySplitSideFx(() => { processShaderFX(); });
@@ -2255,19 +2031,23 @@ function draw() {
                 drawingContext.drawImage(_fxOpacityBuf, 0, 0);
                 drawingContext.restore();
             }
+            window.HODPoints?.afterFx(drawingContext);
         }
 
         // Video overlay (after effects, before blob tracking)
         if (typeof drawOverlay === 'function') drawOverlay();
 
+        // All point looks feed the original tracking and styling pass.
+        if (timelineSegments.length) window.HODScenes?.trackChanged(currentMode);
+        window.HODPoints?.beginFrame(videoEl.elt, frameCount);
         let timeInterval = map(paramValues[5], 0, 100, 0, 1000);
-        if (millis() - lastTrackTime >= timeInterval) {
+        const freshHand = currentMode === 22 && _handSample !== lastBlobHandSample;
+        if (freshHand || millis() - lastTrackTime >= timeInterval) {
+            if (currentMode === 22) lastBlobHandSample = _handSample;
             trackPoints();
             lastTrackTime = millis();
         }
 
-        // Hand detection (independent of blob tracking)
-        if (typeof detectHands === 'function') detectHands();
 
         // Update face tracking status display continuously (cached DOM refs)
         if (currentMode >= 15 && currentMode <= 17 && frameCount % 15 === 0) {
@@ -2298,7 +2078,7 @@ function draw() {
         }
 
         // Update hand tracking status display (independent of face/blob tracking)
-        if (typeof updateHandStatus === 'function' && typeof handsEnabled !== 'undefined' && frameCount % 15 === 0) {
+        if (typeof updateHandStatus === 'function' && typeof handsEnabled !== 'undefined' && (frameCount % 15 === 0 || _handProcessed !== _handSample)) {
             updateHandStatus();
         }
 
@@ -2317,7 +2097,8 @@ function draw() {
         }
 
         // Clip all blob/line drawing to the video frame
-        if (blobsVisible && blobsOpacity > 0) {
+        if (blobsVisible && blobsOpacity > 0 && currentMode !== 0 && currentMode !== 23) {
+        const finishTrackingAudio = window.HODLayers?.startTracking(drawingContext);
         if (blobsOpacity < 1.0) {
             if (!_blobOpacityBuf || _blobOpacityBuf.width !== drawingContext.canvas.width || _blobOpacityBuf.height !== drawingContext.canvas.height) {
                 _blobOpacityBuf = document.createElement('canvas');
@@ -2326,11 +2107,15 @@ function draw() {
             }
             _blobOpacityBuf.getContext('2d').drawImage(drawingContext.canvas, 0, 0);
         }
-        drawingContext.save();
+        // p5 caches stroke/fill. Its pop() keeps that cache in sync with
+        // the native context after clipping, including on the next frame.
+        push();
         drawingContext.beginPath();
         drawingContext.rect(videoX, videoY, videoW, videoH);
         drawingContext.clip();
 
+        updateBlobMotion();
+        window.HODPoints?.underlay(drawingContext);
         if (showLines && trackedPoints.length > 1) drawLines();
         if (_trailEnabled && _persistenceEnabled) drawTrails();
         drawHeatmap();
@@ -2354,6 +2139,7 @@ function draw() {
         }
 
         let _tbc = color(trackBoxColor); // parse once, reuse per blob
+        if (activeVizModes.has(8)) blobTagBounds.length = 0;
         for (let p of trackedPoints) {
             // Pulse scaling: each blob swells based on pulseIntensity with random delay
             let pScale = 1.0;
@@ -2361,6 +2147,7 @@ function draw() {
                 let delayed = constrain(pulseIntensity - p.pulseOffset, 0, 1);
                 pScale = 1.0 + 0.2 * delayed;
             }
+            pScale *= window.HODPoints?.scale ?? 1;
             let pw = p.width * pScale;
             let ph = p.height * pScale;
 
@@ -2470,6 +2257,7 @@ function draw() {
                 drawBlobStyle(p, zW, zH, _tbc, _vizA, _vizWt);
                 pop();
             } else {
+                window.HODPoints?.fillNative(drawingContext, p, pw, ph);
                 drawBlobStyle(p, pw, ph, _tbc, 255, trackBoxWeight);
             }
             // Region FX: per-blob shader effects (applies regardless of viz mode)
@@ -2477,6 +2265,7 @@ function draw() {
                 applyRegionFX(p, document.getElementById('defaultCanvas0'));
             }
             drawPointInfo(p);
+            window.HODPoints?.label(drawingContext, p, pw, ph);
         }
         // Inverted region FX renders once, outside ALL blob rects (accumulated above)
         if (typeof flushRegionFXInverted === 'function' && regionFXEnabled && regionFXMode !== 'none') {
@@ -2485,22 +2274,24 @@ function draw() {
         if (blobStyle === 'particle') _updateBlobParticles();
         if (blobStyle === 'email' && typeof HODEmailBlobs !== 'undefined') HODEmailBlobs.drawFrame(trackedPoints);
 
-        drawingContext.restore(); // end clip
+        pop(); // end clip
         if (blobsOpacity < 1.0) {
             drawingContext.save();
             drawingContext.globalAlpha = 1.0 - blobsOpacity;
             drawingContext.drawImage(_blobOpacityBuf, 0, 0);
             drawingContext.restore();
         }
+        finishTrackingAudio?.();
         } // end blobsVisible
 
-        // Hand overlay (independent of blob visibility — renders on top of blobs)
-        if (typeof drawHandOverlay === 'function') drawHandOverlay();
-        // Hand frame processing (gestures, pinch meter — runs even when viz is off)
+        // Contour looks replace the boxes, or layer on top of the same boxes when added to a box look.
+        window.HODScenes?.render(drawingContext, videoEl.elt, videoX, videoY, videoW, videoH);
+        // Resolve the pose before drawing so a hand frame follows this measurement.
         if (typeof processHandFrame === 'function') processHandFrame();
+        if (typeof drawHandOverlay === 'function') drawHandOverlay();
 
         // ALL mode: apply effects to everything including blobs
-        if (fxLayerAll && fxMasterOpacity > 0) {
+        if (!layered && fxLayerAll && fxMasterOpacity > 0) {
             if (fxMasterOpacity < 1.0) {
                 if (!_fxOpacityBuf || _fxOpacityBuf.width !== drawingContext.canvas.width || _fxOpacityBuf.height !== drawingContext.canvas.height) {
                     _fxOpacityBuf = document.createElement('canvas');
@@ -2512,8 +2303,6 @@ function draw() {
             _applySplitSideFx(() => {
                 try { applyActiveEffects(); } catch(e) { console.warn('FX error:', e); }
                 try { if (timelineSegments.length > 0) applyTimelineEffects(); } catch(e) { console.warn('Timeline FX error:', e); }
-                if (typeof applyPerEffectAudioSync === 'function') applyPerEffectAudioSync();
-                if (typeof applyPerEffectHandsSync === 'function') applyPerEffectHandsSync();
             });
             _applySplitSideFx(() => { processShaderFX(); });
             if (fxMasterOpacity < 1.0) {
@@ -2524,6 +2313,8 @@ function draw() {
             }
         }
 
+        window.HODLayers?.above(drawingContext, _applySplitSideFx);
+        if (shaderFX.clock?.video) delayNotice(shaderFX.delayWarning);
         // Update timeline playhead
         if (getTimelineDuration() > 0) updateTimelinePlayhead();
     }
@@ -2531,13 +2322,16 @@ function draw() {
     if (audioSync && audioSyncTarget === 'flash' && beatIntensity > 0.02 && beatFlashVisible) {
         push();
         noStroke();
-        fill(255, beatIntensity * 160);
+        fill(255, window.HODFlashSafe ? HODFlashSafe.flashAlpha(beatIntensity * 160) : beatIntensity * 160);
         rectMode(CORNER);
-        rect(0, 0, width, height);
+        rect(videoX, videoY, videoW, videoH); // only the video, never the whole screen around it
         pop();
     }
 
 
+    // flash-safe mode: soften sudden brightness changes before the screen, recording or projector see the frame
+    if (window.HODFlashSafe) HODFlashSafe.apply(drawingContext.canvas);
+    window.HODScenes?.preview(drawingContext.canvas);
 
     cursor();
     renderMiniSpectrum();
@@ -2546,35 +2340,37 @@ function draw() {
     if (frameCount % 6 === 0) updateTopBar();
 
     // Copy to recording canvas — composite: native video crop + effects/blobs overlay
-    if (isRecording && recordingCanvas && recordingCtx) {
+    if (isRecording && recordingCanvas && recordingCtx && (!recordingPacer || recordingPacer(performance.now()))) {
         let pd = pixelDensity();
         let rw = recordingCanvas.width;
         let rh = recordingCanvas.height;
         let srcVidW = videoEl ? (videoEl.videoWidth || videoEl.width) : rw;
         let srcVidH = videoEl ? (videoEl.videoHeight || videoEl.height) : rh;
 
-        // Calculate visible video region on the p5 canvas
-        let visLeft = Math.max(0, videoX);
-        let visTop = Math.max(0, videoY);
-        let visRight = Math.min(width, videoX + videoW);
-        let visBottom = Math.min(height, videoY + videoH);
-
-        // Normalize to [0,1] within the full video extent
-        let normLeft = (visLeft - videoX) / videoW;
-        let normTop = (visTop - videoY) / videoH;
-        let normRight = (visRight - videoX) / videoW;
-        let normBottom = (visBottom - videoY) / videoH;
+        // Calculate the visible stage region on the p5 canvas: the frame, which is the
+        // video rectangle except when a sequence clip of another shape sits inside it.
+        let visLeft = Math.max(0, frameX);
+        let visTop = Math.max(0, frameY);
+        let visRight = Math.min(width, frameX + frameW);
+        let visBottom = Math.min(height, frameY + frameH);
 
         // 1. Sharp base: crop source video at NATIVE resolution
         //    When zoomed, this crops to exactly what's visible — no blur from upscaling
         if (videoEl && videoEl.elt) {
-            let cropSx = normLeft * srcVidW;
-            let cropSy = normTop * srcVidH;
-            let cropSw = (normRight - normLeft) * srcVidW;
-            let cropSh = (normBottom - normTop) * srcVidH;
-            recordingCtx.drawImage(videoEl.elt,
-                cropSx, cropSy, cropSw, cropSh,
-                0, 0, rw, rh);
+            // The part of the video inside the visible frame, in canvas pixels.
+            let inL = Math.max(visLeft, videoX), inT = Math.max(visTop, videoY);
+            let inR = Math.min(visRight, videoX + videoW), inB = Math.min(visBottom, videoY + videoH);
+            let toX = rw / (visRight - visLeft), toY = rh / (visBottom - visTop);
+            if (inL > visLeft || inT > visTop || inR < visRight || inB < visBottom) {
+                recordingCtx.fillStyle = '#000';
+                recordingCtx.fillRect(0, 0, rw, rh);
+            }
+            if (inR > inL && inB > inT) {
+                recordingCtx.drawImage(videoEl.elt,
+                    (inL - videoX) / videoW * srcVidW, (inT - videoY) / videoH * srcVidH,
+                    (inR - inL) / videoW * srcVidW, (inB - inT) / videoH * srcVidH,
+                    (inL - visLeft) * toX, (inT - visTop) * toY, (inR - inL) * toX, (inB - inT) * toY);
+            }
         }
 
         // 2. Overlay p5 canvas (effects + blobs) — visible region only
@@ -2644,6 +2440,7 @@ function draw() {
             recordingVideoTrack.requestFrame();
         }
     }
+    if (_vizRecordQueue.length) _vizRecordQueue = [];   // frames the pacer skipped must not pile up
 
     // ── Sync frame to projection window
     if (_projActive) _syncProjectionFrame();
@@ -2685,6 +2482,10 @@ function draw() {
 
     // ── Split side FX: clip effects to left/right side when split view is active
     function _applySplitSideFx(applyFn) {
+        if (window.HODFrame?.holding()) {
+            const run = applyFn;
+            applyFn = () => HODFrame.contain(drawingContext, run);
+        }
         if (!splitZoomEnabled || splitFxSide === 'both') {
             applyFn();
             return;
@@ -2880,12 +2681,38 @@ function isFaceTrackMode(mode) {
     return mode >= 15 && mode <= 17;
 }
 
+// Face and mask models stay loaded while their mode is in use. MODEL_IDLE_MS after leaving
+// the mode they are released (memory and a graphics context each); choosing it again reloads them.
+// A mode still used by a timeline segment counts as in use.
+const MODEL_IDLE_MS = 30000;
+let _modelReleaseTimer = null;
+function _modeInUse(test) {
+    if (test(_userMode)) return true;
+    const segs = typeof timelineSegments !== 'undefined' ? timelineSegments : [];
+    return segs.some(s => s && s.modeValue !== undefined && test(s.modeValue));
+}
+function _scheduleModelRelease() {
+    clearTimeout(_modelReleaseTimer);
+    const isMask = (m) => m === 14;
+    const faceIdle = window.mpFaceLandmarker && !_modeInUse(isFaceTrackMode);
+    const maskIdle = window.mpSegmenter && !_modeInUse(isMask);
+    if (!faceIdle && !maskIdle) return;
+    _modelReleaseTimer = setTimeout(() => {
+        if (!_modeInUse(isFaceTrackMode)) window.disposeFaceLandmarker?.();
+        if (!_modeInUse(isMask)) window.disposeSegmenter?.();
+    }, MODEL_IDLE_MS);
+}
+
 function setTrackingMode(newMode, opts = {}) {
     if (isNaN(newMode)) return;
+    trackingBypassed = newMode === 0;
+    if (currentMode !== newMode) {
+        trackedPoints = [];
+        lastTrackTime = -Infinity;
+    }
     currentMode = newMode;
     _userMode = currentMode;
     if (currentMode > 0) _trackingLastMode = currentMode;
-    if (!opts.keepTrackTab) window._trackTabUserSelected = false;
     if (currentMode === 3) prevGridPixels = {};
     if (currentMode === 12) flickerScores = {};
     _persistentBlobs = [];
@@ -2903,6 +2730,7 @@ function setTrackingMode(newMode, opts = {}) {
     if (isFaceTrackMode(currentMode) && window.initFaceLandmarkerLazy) {
         window.initFaceLandmarkerLazy();
     }
+    _scheduleModelRelease();
     const tt = document.getElementById('tracking-toggle');
     if (tt && currentMode > 0 && !tt.checked) tt.checked = true;
     const bgCtrl = document.getElementById('bg-sub-controls');
@@ -2911,6 +2739,7 @@ function setTrackingMode(newMode, opts = {}) {
 }
 
 function setupCoreUIListeners() {
+    bindShapeControls();
 
     // Collapsible section toggles
     document.querySelectorAll('.collapsible-toggle').forEach(toggle => {
@@ -2928,60 +2757,11 @@ function setupCoreUIListeners() {
         });
     });
 
-    // Tracking category tab switching — user click sets manual flag to prevent auto-override
-    window._trackTabUserSelected = false;
-    document.querySelectorAll('.tracking-tab').forEach(tab => {
-        tab.addEventListener('click', () => {
-            const tabId = tab.dataset.trackTab;
-            window._trackTabUserSelected = true;
-            document.querySelectorAll('.tracking-tab').forEach(t => {
-                t.classList.remove('active');
-                t.setAttribute('aria-selected', 'false');
-            });
-            tab.classList.add('active');
-            tab.setAttribute('aria-selected', 'true');
-            document.querySelectorAll('.tracking-tab-content').forEach(panel => {
-                panel.classList.toggle('active', panel.dataset.trackTab === tabId);
-            });
-            if (tabId === 'color' && !isColorDetectMode(currentMode)) {
-                _colorDetectPreset = 'custom';
-                setTrackingMode(5, { keepTrackTab: true });
-            } else if (tabId === 'ai' && !isFaceTrackMode(currentMode)) {
-                setTrackingMode(17, { keepTrackTab: true });
-            }
-        });
-    });
-
-    // Tracking ON/OFF toggle
+    // There is one master switch for the main canvas, preview and recording.
     const trackingToggle = document.getElementById('tracking-toggle');
-    const trackingBody = document.getElementById('tracking-body');
-    const detectionTuningSection = document.getElementById('detection-tuning-section');
-    const displaySection = document.getElementById('display-section');
-    const advancedTrackingSection = document.getElementById('advanced-tracking-section');
-    if (trackingToggle) {
-        trackingToggle.addEventListener('change', () => {
-            const isOn = trackingToggle.checked;
-            if (isOn) {
-                // Restore last mode
-                setTrackingMode(_trackingLastMode || 5);
-                if (trackingBody) trackingBody.classList.remove('tracking-off');
-                if (detectionTuningSection) detectionTuningSection.style.display = '';
-                if (displaySection) displaySection.style.display = '';
-                if (advancedTrackingSection) advancedTrackingSection.style.display = '';
-            } else {
-                // Save current mode and turn off
-                if (currentMode > 0) _trackingLastMode = currentMode;
-                currentMode = 0;
-                _userMode = 0;
-                exitMaskMode();
-                if (trackingBody) trackingBody.classList.add('tracking-off');
-                if (detectionTuningSection) detectionTuningSection.style.display = 'none';
-                if (displaySection) displaySection.style.display = 'none';
-                if (advancedTrackingSection) advancedTrackingSection.style.display = 'none';
-            }
-            updateButtonStates();
-        });
-    }
+    trackingToggle.addEventListener('change', () => {
+        setTrackingMode(trackingToggle.checked ? _trackingLastMode : 0);
+    });
 
     // Settings modal toggle (functions defined globally for keyPressed access)
     const settingsBtn = document.getElementById('settings-btn');
@@ -3155,7 +2935,7 @@ function setupCoreUIListeners() {
 
     // Populate sheet section tabs (clone from top bar nav)
     function populateSheetTabs() {
-        if (!sheetTabs) return;
+        if (!sheetTabs || window.HODWorkspace) return;
         const topTabs = document.querySelectorAll('.tb-section-nav .section-tab');
         sheetTabs.innerHTML = '';
         topTabs.forEach(tab => {
@@ -3213,6 +2993,7 @@ function setupCoreUIListeners() {
 
     // Initialize bottom sheet on resize
     function initBottomSheet() {
+        if (window.HODWorkspace) return;
         if (isBottomSheetMode()) {
             if (sheetHandle) sheetHandle.style.display = '';
             populateSheetTabs();
@@ -3236,47 +3017,20 @@ function setupCoreUIListeners() {
     };
 
     // ── Section nav ──
-    let previousSection = 'create';
     function switchSection(section) {
-        // Toggle: clicking Timeline again returns to previous section
-        if (section === 'timeline' && currentSection === 'timeline') {
-            section = previousSection;
+        // Timeline is a tray. It never changes the active inspector or camera.
+        if (section === 'timeline') {
+            window.HODWorkspace.setTimeline(true);
+            return;
         }
+        if (!SECTION_META[section]) return;
         const prev = currentSection;
-        if (prev !== 'timeline') previousSection = prev;
         currentSection = section;
         document.body.dataset.section = section;
-
-        // Section color theming — update CSS variables
-        var meta = SECTION_META[section];
-        if (meta) {
-            document.documentElement.style.setProperty('--section-color', meta.color);
-            document.documentElement.style.setProperty('--section-rgb', meta.rgb);
-        }
-
-        document.querySelectorAll('.section-tab').forEach(t => {
-            const isActive = t.dataset.section === section;
-            t.classList.toggle('active', isActive);
-            t.setAttribute('aria-selected', isActive ? 'true' : 'false');
-        });
-
-        document.querySelectorAll('.section-content').forEach(el => {
-            const sections = (el.dataset.sectionContent || '').split(' ');
-            el.classList.toggle('section-active', sections.includes(section));
-        });
-
-        // Timeline section: show/hide timeline container
-        if (section === 'timeline' && prev !== 'timeline') {
-            // Remember if timeline was already visible before we force-show it
-            window._timelineWasVisible = ui.tlContainer && !ui.tlContainer.classList.contains('hidden');
-            if (ui.tlContainer) ui.tlContainer.classList.remove('hidden');
-            if (typeof renderTimelineSegments === 'function') renderTimelineSegments();
-            if (typeof renderTimelineRuler === 'function') renderTimelineRuler();
-            updateSlimEffectsList();
-        } else if (prev === 'timeline' && section !== 'timeline') {
-            // Leaving timeline section: restore to previous hidden state
-            if (ui.tlContainer && !window._timelineWasVisible) ui.tlContainer.classList.add('hidden');
-        }
+        window.HODWorkspace.enter(section, prev);
+        const meta = SECTION_META[section];
+        document.documentElement.style.setProperty('--section-color', meta.color);
+        document.documentElement.style.setProperty('--section-rgb', meta.rgb);
 
         // Audio section: update sync summary
         if (section === 'audio' && typeof buildAudioSyncSummaryPanel === 'function') {
@@ -3293,16 +3047,8 @@ function setupCoreUIListeners() {
         if (typeof updatePanelBadges === 'function') updatePanelBadges();
         if (typeof renderCanvasOverlay === 'function') renderCanvasOverlay();
 
-        // Show section intro (Layer 3)
-        if (typeof _showSectionIntro === 'function') {
-            clearTimeout(switchSection._introTimer);
-            switchSection._introTimer = setTimeout(function() { _showSectionIntro(section); }, 200);
-        }
-
-        // Recalculate layout after CSS changes
-        requestAnimationFrame(() => {
-            if (typeof windowResized === 'function') windowResized();
-        });
+        // All tools share a fixed rendering buffer. A tab change must not
+        // clear that buffer or move the subject between recorded frames.
     }
     window.switchSection = switchSection;
 
@@ -3345,6 +3091,7 @@ function setupCoreUIListeners() {
 
     // Section metadata
     const SECTION_META = {
+        layers:   { icon: '\u2261', color: '#d39aa8', rgb: '211, 154, 168', intro: 'Stack looks, boxes, tracking and effects' },
         create:   { icon: '+',  color: '#8B45E8', rgb: '139, 69, 232',  intro: 'Start here \u2014 upload video and browse effects' },
         audio:    { icon: '\u266B', color: '#00B894', rgb: '0, 184, 148',  intro: 'Connect sound to everything. This is the heart of H.O.D.' },
         track:    { icon: '\u25CE', color: '#E17055', rgb: '225, 112, 85', intro: 'Detect objects, faces, and motion in your video' },
@@ -3374,6 +3121,12 @@ function setupCoreUIListeners() {
         const effectName = activeEffects && activeEffects.size > 0 ? [...activeEffects][0] : null;
         const modeName = currentMode > 0 ? (typeof MODE_NAMES !== 'undefined' && MODE_NAMES[currentMode] ? MODE_NAMES[currentMode] : 'Mode ' + currentMode) : null;
 
+        if (section === 'layers') {
+            const stacked = !!window.HODLayers && (HODLayers.state.look || HODLayers.state.items.length > 1);
+            return { title: stacked ? 'Your layers are on. Move them around.' : 'Pick a look, or add a box.', body: stacked ? 'Drag a box on the picture. Drag a row to change what sits on top.' : 'Then stack tracking and effects on one box or the whole thing.', action: stacked ? 'go-audio' : '', actionLabel: '\u2192 Audio', badge: 'Layers',
+                steps: [{ t:'Pick a look or add a box', d:'Looks are ready-made. Boxes are yours.', done:!!stacked, cur:!stacked, act:'' },{ t:'Choose what it goes on', d:'The whole thing, or one box.', done:false, cur:!!stacked, act:'' },{ t:'Add a layer', d:'Tracking, big pixels or any effect.', done:false, cur:false, act:'' }] };
+        }
+
         if (section === 'create') {
             if (!disc.video) return { title: 'Bring in footage to wake up the canvas.', body: 'Upload a clip or switch on the camera. Everything else keys off live motion.', action: 'focus-upload', actionLabel: '\u2192 Upload', badge: 'Start here',
                 steps: [{ t:'Load video', d:'Bring in a clip or camera source.', done:false, cur:true, act:'focus-upload' },{ t:'Choose an effect', d:'Pick the first visual transformation.', done:false, cur:false, act:'choose-effect' },{ t:'Add audio', d:'Route sound once the look feels right.', done:false, cur:false, act:'go-audio' }] };
@@ -3382,7 +3135,7 @@ function setupCoreUIListeners() {
             if (!disc.audio) return { title: 'You have effects active. Try adding audio.', body: 'Audio sync is the clearest next unlock for this composition.', action: 'go-audio', actionLabel: '\u2192 Audio', badge: 'Audio next',
                 steps: [{ t:'Load video', d:'Source is live.', done:true, cur:false, act:'focus-upload' },{ t:'Choose an effect', d: effectName ? effectName + ' is active.' : 'Effect active.', done:true, cur:false, act:'choose-effect' },{ t:'Connect audio', d:'Switch to Audio and map the first sync target.', done:false, cur:true, act:'go-audio' }] };
             if (!disc.tracking) return { title: 'The scene is reacting. Tracking is next.', body: 'Let effects orbit a face, object, or motion field.', action: 'go-track', actionLabel: '\u2192 Track', badge: 'Tracking next',
-                steps: [{ t:'Video', d:'Live.', done:true, cur:false, act:'focus-upload' },{ t:'Effects', d: effectName || 'Active', done:true, cur:false, act:'choose-effect' },{ t:'Audio', d:'Synced.', done:true, cur:false, act:'go-audio' },{ t:'Add tracking', d:'Choose a tracker family and mode.', done:false, cur:true, act:'go-track' }] };
+                steps: [{ t:'Video', d:'Live.', done:true, cur:false, act:'focus-upload' },{ t:'Effects', d: effectName || 'Active', done:true, cur:false, act:'choose-effect' },{ t:'Audio', d:'Synced.', done:true, cur:false, act:'go-audio' },{ t:'Add tracking', d:'Choose a look and a target in Blob Tracking.', done:false, cur:true, act:'go-track' }] };
             if (!disc.timeline) return { title: 'Sequence the changes next.', body: 'A short cue lane makes the piece feel intentional.', action: 'go-timeline', actionLabel: '\u2192 Timeline', badge: 'Timeline next',
                 steps: [{ t:'Video', d:'Ready.', done:true, cur:false, act:'focus-upload' },{ t:'Effects', d: effectName || 'Active', done:true, cur:false, act:'choose-effect' },{ t:'Audio', d:'Synced.', done:true, cur:false, act:'go-audio' },{ t:'Tracking', d: modeName || 'Active', done:true, cur:false, act:'go-track' },{ t:'Sequence', d:'Lay down cue segments.', done:false, cur:true, act:'go-timeline' }] };
             return { title: 'The whole stack is alive. Capture it.', body: 'Move to Export and record a clean pass.', action: 'go-export', actionLabel: '\u2192 Export', badge: 'Ready',
@@ -3397,7 +3150,7 @@ function setupCoreUIListeners() {
 
         if (section === 'track') {
             const tracking = disc.tracking;
-            return { title: tracking ? 'Tracking is live. Sequence next.' : 'Choose a tracker and lock onto motion.', body: tracking ? 'A short timeline cue lane will add intention.' : 'Start with the detector family, then pick a mode.', action: tracking ? 'go-timeline' : '', actionLabel: tracking ? '\u2192 Timeline' : '\u2192 Detect', badge: tracking ? 'Tracker live' : 'Detect next',
+            return { title: tracking ? 'Tracking is live. Sequence next.' : 'Choose a tracker and lock onto motion.', body: tracking ? 'A short timeline cue lane will add intention.' : 'Choose a look, then use Follow to pick a target.', action: tracking ? 'go-timeline' : '', actionLabel: tracking ? '\u2192 Timeline' : '\u2192 Detect', badge: tracking ? 'Tracker live' : 'Detect next',
                 steps: [{ t:'Choose a family', d:'Color, Analysis, or Face.', done:true, cur:false, act:'' },{ t:'Pick a mode', d:'Lock onto a subject or motion field.', done:tracking, cur:!tracking, act:'' },{ t:'Style overlay', d:'Choose blob style + viz mode.', done:tracking, cur:false, act:'' },{ t:'Move to timeline', d:'Sequence tracking over time.', done:false, cur:tracking, act:'go-timeline' }] };
         }
 
@@ -3475,7 +3228,10 @@ function setupCoreUIListeners() {
     function setGuideVisible(visible) {
         _guideVisible = visible;
         if (_guideRail) _guideRail.classList.toggle('hidden', !visible);
-        if (_guideToolbarBtn) _guideToolbarBtn.classList.toggle('active', visible);
+        if (_guideToolbarBtn) {
+            _guideToolbarBtn.classList.toggle('active', visible);
+            _guideToolbarBtn.setAttribute('aria-expanded', String(visible));
+        }
         _syncAudioCard();
     }
 
@@ -3533,109 +3289,34 @@ function setupCoreUIListeners() {
 
     // ── Layer 2: First-Run Onboarding ──
     var _obOverlay = document.getElementById('onboarding-overlay');
-    var _obLaunch = document.getElementById('ob-launch');
-    var _obSkip = document.getElementById('ob-skip');
-    var _obState = { source: null, effect: null, audioConnected: false };
-
-    function _updateOnboardingCards() {
-        if (!_obOverlay) return;
-        var seeComplete = !!_obState.source;
-        var feelComplete = !!_obState.effect;
-        var hearComplete = _obState.audioConnected;
-
-        var modes = {
-            see: seeComplete ? 'complete' : 'active',
-            feel: !seeComplete ? 'locked' : feelComplete ? 'complete' : 'active',
-            hear: !feelComplete ? 'locked' : hearComplete ? 'complete' : 'active'
-        };
-
-        ['see','feel','hear'].forEach(function(key) {
-            var card = _obOverlay.querySelector('[data-card="' + key + '"]');
-            if (!card) return;
-            card.classList.remove('is-locked','is-active','is-complete','is-unlocking');
-            card.classList.add('is-' + modes[key]);
-            var st = card.querySelector('[data-status]');
-            if (st) st.textContent = modes[key] === 'locked' ? 'Locked' : modes[key] === 'complete' ? '\u2713 Done' : 'Live';
-        });
-
-        // Update descriptions
-        var sd = document.getElementById('ob-see-desc');
-        if (sd) sd.textContent = seeComplete ? _obState.source + ' is ready. The effects layer is now unlocked.' : 'Start with motion. Once there is footage, the effects shelf wakes up.';
-        var fd = document.getElementById('ob-feel-desc');
-        if (fd) fd.textContent = feelComplete ? _obState.effect + ' is active. The final step is to connect audio.' : 'Choose the first look. A single effect opens the door to audio-driven motion.';
-        var hd = document.getElementById('ob-hear-desc');
-        if (hd) hd.textContent = hearComplete ? 'Audio is connected. The scene is breathing with sound.' : 'Audio sync is the heart of H.O.D. Connect it and the scene starts breathing.';
-
-        // Update button states
-        _obOverlay.querySelectorAll('[data-ob-source]').forEach(function(btn) {
-            var val = btn.dataset.obSource === 'upload' ? 'Upload' : 'Camera';
-            btn.classList.toggle('is-selected', _obState.source === val);
-        });
-        _obOverlay.querySelectorAll('[data-ob-effect]').forEach(function(btn) {
-            btn.classList.toggle('is-selected', _obState.effect === btn.dataset.obEffect);
-        });
-        var audioBtn = _obOverlay.querySelector('[data-ob-audio]');
-        if (audioBtn) {
-            audioBtn.classList.toggle('is-selected', hearComplete);
-            audioBtn.textContent = hearComplete ? 'Audio Connected' : 'Connect Audio';
+    function _launchFromOnboarding(action) {
+        _obOverlay.close();
+        _obOverlay.classList.add('is-hidden');
+        try { localStorage.setItem('hod-onboarded', 'true'); } catch (_) {}
+        if (action === 'editor') {
+            switchSection('create');
+        } else {
+            switchSection('track');
+            if (action === 'demo') window.HODScenes.demo();
+            if (action === 'camera' && !usingWebcam) ui.webcamBtn.click();
         }
-
-        // Pulse unlocking cards
-        if (seeComplete && !feelComplete) _pulseCard(_obOverlay.querySelector('[data-card="feel"]'));
-        if (feelComplete && !hearComplete) _pulseCard(_obOverlay.querySelector('[data-card="hear"]'));
-
-        // Show launch button
-        if (_obLaunch) _obLaunch.classList.toggle('is-visible', hearComplete);
     }
 
-    function _pulseCard(card) {
-        if (!card || card.classList.contains('is-locked')) return;
-        card.classList.remove('is-unlocking');
-        void card.offsetWidth;
-        card.classList.add('is-unlocking');
-        setTimeout(function() { card.classList.remove('is-unlocking'); }, 760);
+    function showWelcome() {
+        if (!_obOverlay || _obOverlay.open) return;
+        _obOverlay.classList.remove('is-hidden');
+        _obOverlay.showModal();
     }
 
-    function _launchFromOnboarding(completedAll) {
-        if (_obOverlay) _obOverlay.classList.add('is-hidden');
-        localStorage.setItem('hod-onboarded', 'true');
-        // Show section intro for current section
-        setTimeout(function() { _showSectionIntro(_guideSection); }, 240);
-    }
-
-    // Onboarding click handler
-    if (_obOverlay) {
-        _obOverlay.addEventListener('click', function(e) {
-            var srcBtn = e.target.closest('[data-ob-source]');
-            if (srcBtn) {
-                _obState.source = srcBtn.dataset.obSource === 'upload' ? 'Upload' : 'Camera';
-                _updateOnboardingCards();
-                return;
-            }
-            var fxBtn = e.target.closest('[data-ob-effect]');
-            if (fxBtn) {
-                _obState.effect = fxBtn.dataset.obEffect;
-                _updateOnboardingCards();
-                return;
-            }
-            var audioBtn = e.target.closest('[data-ob-audio]');
-            if (audioBtn) {
-                _obState.audioConnected = true;
-                _updateOnboardingCards();
-                return;
-            }
-        });
-    }
-    if (_obLaunch) _obLaunch.addEventListener('click', function() { _launchFromOnboarding(true); });
-    if (_obSkip) _obSkip.addEventListener('click', function() { _launchFromOnboarding(false); });
-
-    // Replay intro
-    var _replayBtn = document.getElementById('tb-replay-intro-btn');
-    if (_replayBtn) _replayBtn.addEventListener('click', function() {
-        _obState = { source: null, effect: null, audioConnected: false };
-        _updateOnboardingCards();
-        if (_obOverlay) _obOverlay.classList.remove('is-hidden');
+    document.getElementById('ob-launch').addEventListener('click', () => _launchFromOnboarding('demo'));
+    document.getElementById('ob-file').addEventListener('click', () => _launchFromOnboarding('file'));
+    document.getElementById('ob-camera').addEventListener('click', () => _launchFromOnboarding('camera'));
+    document.getElementById('ob-skip').addEventListener('click', () => _launchFromOnboarding('editor'));
+    _obOverlay.addEventListener('cancel', e => {
+        e.preventDefault();
+        _launchFromOnboarding('editor');
     });
+    document.getElementById('tb-replay-intro-btn')?.addEventListener('click', showWelcome);
 
     // ── Layer 3: Section Intros ──
     var _introEl = document.getElementById('section-intro');
@@ -3692,13 +3373,13 @@ function setupCoreUIListeners() {
     var _tourCompleted = false;
 
     var TOUR_STEPS = [
-        { section: 'create', targetId: 'upload-group',      title: 'Upload or Camera', body: 'Start by loading a video file or switching on your webcam. Everything else keys off live footage.' },
-        { section: 'create', targetId: 'right-panel',       title: 'Effects Browser',  body: 'Browse Color, Distortion, Pattern, and Overlay effects. Click any card to apply it instantly.' },
-        { section: 'create', targetId: 'guide-rail',        title: 'Your Guide',       body: 'The guide rail shows one smart suggestion at a time and tracks your discovery progress.' },
-        { section: 'audio',  targetId: 'audio-source-row',  title: 'Audio Source',      body: 'Choose FILE, MIC, or VIDEO as the sound input. Audio sync is the heart of H.O.D.' },
-        { section: 'audio',  targetId: 'audio-sync-toggle', title: 'Sync Toggle',       body: 'Turn Sync ON and map targets like MIX, QTY, HUE, PULSE. Sound drives the visuals.' },
-        { section: 'track',  targetId: 'tracking-modes',    title: 'Tracking Modes',    body: 'Color Detect, Analysis, and Face Track each lock onto motion differently. Pick one to start.' },
-        { section: 'export', targetId: 'tb-record-group',   title: 'Record',            body: 'Hit the record button to capture everything \u2014 effects, tracking, and audio sync.' }
+        { section: 'create', targetId: 'studio-video-source', title: 'Your picture', body: 'Load a video, use the camera, or try the demo. This preview stays with you as you work.' },
+        { section: 'create', targetId: 'fx-view-switcher', title: 'Effects', body: 'Choose a look from Library or Presets. Frame controls the camera. Layers shows what is playing.' },
+        { section: 'track', targetId: 'studio-track', title: 'Blob Tracking', body: 'Choose a look and what to follow. The same boxes can reveal a second video.' },
+        { section: 'hands', targetId: 'hand-viz-buttons', title: 'Hand Tracking', body: 'Turn on hand detection. Draw the motion or use a gesture to control an effect.' },
+        { section: 'audio', targetId: 'studio-sound-source', title: 'Audio', body: 'Add a song, connect a mic, or use your video sound. Turn on sync to choose a beat response.' },
+        { section: 'audio', targetId: 'studio-timeline', title: 'Timeline', body: 'Open the timeline below the picture to arrange effects and save tracking changes.' },
+        { section: 'export', targetId: 'studio-capture', title: 'Export', body: 'Choose a size and format, then record a take or save a frame. The controls stay out of your video.' }
     ];
 
     function _updateTour() {
@@ -3719,7 +3400,7 @@ function setupCoreUIListeners() {
             var target = document.getElementById(step.targetId);
             if (target) {
                 target.classList.add('is-tour-target');
-                var parent = target.closest('.panel, #top-bar, #timeline-container');
+                var parent = target.closest('#hod-scenes, #top-bar');
                 if (parent) parent.classList.add('is-tour-parent');
                 target.scrollIntoView({ block: 'center', behavior: 'smooth' });
             }
@@ -3733,6 +3414,7 @@ function setupCoreUIListeners() {
     }
 
     function _startTour() {
+        setGuideVisible(false);
         _tourActive = true;
         _tourStep = 0;
         if (_tourOverlay) _tourOverlay.classList.add('is-visible');
@@ -3778,13 +3460,12 @@ function setupCoreUIListeners() {
     // ── Initialize guide system ──
     (function initGuide() {
         var prefs = _loadGuidePrefs();
-        var shouldShow = prefs.dismissed !== true;
+        var shouldShow = prefs.dismissed === false;
 
         // Check if onboarding should show
-        if (!localStorage.getItem('hod-onboarded') && _obOverlay) {
-            _obOverlay.classList.remove('is-hidden');
-            _updateOnboardingCards();
-        }
+        try {
+            if (!localStorage.getItem('hod-onboarded')) showWelcome();
+        } catch (_) { showWelcome(); }
 
         // Tour button text
         if (prefs.tourCompleted) {
@@ -3971,7 +3652,10 @@ function setupCoreUIListeners() {
     window.updateSlimEffectsList = updateSlimEffectsList;
 
     document.querySelectorAll('.section-tab').forEach(tab => {
-        tab.addEventListener('click', () => switchSection(tab.dataset.section));
+        tab.addEventListener('click', () => {
+            if (tab.dataset.section === 'export' && currentSection === 'export') window.HODWorkspace.done();
+            else switchSection(tab.dataset.section);
+        });
     });
 
     // ── Export section button wiring ──
@@ -4204,8 +3888,7 @@ function setupCoreUIListeners() {
         btn.addEventListener('click', (e) => {
             showLines = (e.target.dataset.value === 'on');
             document.getElementById('line-options-group').style.display = showLines ? '' : 'none';
-            // Only update line button active states — don't call full updateButtonStates()
-            // which auto-switches tracking tabs and causes unwanted mode tab changes
+            // Keep this action scoped to the line buttons.
             ui.lineButtons.forEach(b => {
                 const isOn = b.dataset.value === 'on';
                 b.classList.toggle('active', showLines === isOn);
@@ -4563,7 +4246,7 @@ function setupCoreUIListeners() {
 
             if (val === 'file') {
                 // Stop other sources
-                if (typeof micActive !== 'undefined' && micActive && typeof stopMicrophone === 'function') stopMicrophone();
+                if ((micActive || micRequest) && typeof stopMicrophone === 'function') stopMicrophone();
                 if (typeof videoAudioActive !== 'undefined' && videoAudioActive && typeof stopVideoAudio === 'function') stopVideoAudio();
                 // Show file upload area
                 if (fileUpload) fileUpload.style.display = '';
@@ -4572,7 +4255,7 @@ function setupCoreUIListeners() {
             } else if (val === 'mic') {
                 if (fileUpload) fileUpload.style.display = 'none';
                 if (typeof toggleMicrophone === 'function') {
-                    if (typeof micActive !== 'undefined' && micActive) {
+                    if (micActive || micRequest) {
                         stopMicrophone();
                     } else {
                         startMicrophone();
@@ -4612,7 +4295,7 @@ function setupCoreUIListeners() {
     // Cross-link navigation between panels
     let linkToCamera = document.getElementById('link-to-camera');
     if (linkToCamera) linkToCamera.addEventListener('click', () => {
-        // Switch to Create section where camera controls live
+        // Open Effects section where camera controls live
         switchSection('create');
     });
     let linkToZoom = document.getElementById('link-to-zoom');
@@ -4719,45 +4402,12 @@ function setupCoreUIListeners() {
 
 // ── STATUS ROW ───────────────────────────
 
-const _MODE_NAMES = {
-    0:'Off', 1:'Color Detect', 2:'Color Detect', 3:'Motion', 4:'Skin', 5:'Color Detect', 6:'Bright',
-    7:'Dark', 8:'Edge', 9:'Chroma', 10:'Color Detect', 11:'Color Detect', 12:'Flicker',
-    13:'Color Detect', 14:'Mask', 15:'Eyes', 16:'Lips', 17:'Face', 19:'BG Sub'
-};
-const _MODE_FAMILY = {
-    1:'Color', 2:'Color', 5:'Color', 10:'Color', 11:'Color', 13:'Color',
-    3:'Analysis', 4:'Analysis', 6:'Analysis', 7:'Analysis', 8:'Analysis',
-    9:'Analysis', 12:'Analysis', 19:'Analysis',
-    14:'AI', 15:'Face', 16:'Face', 17:'Face'
-};
 function _updateTrackingStatusRow() {
-    const famEl = document.getElementById('tracking-status-family');
-    const modeEl = document.getElementById('tracking-status-mode');
-    const stateEl = document.getElementById('tracking-status-state');
-    if (!famEl) return;
-    if (currentMode === 0) {
-        famEl.textContent = '—';
-        modeEl.textContent = 'Off';
-        stateEl.textContent = '';
-        return;
-    }
-    famEl.textContent = _MODE_FAMILY[currentMode] || '—';
-    modeEl.textContent = _MODE_NAMES[currentMode] || '—';
-    // Status hints
-    if (isColorDetectMode(currentMode)) {
-        const preset = _colorDetectPreset && _colorDetectPreset !== 'custom' ? _colorDetectPreset : 'sampled';
-        stateEl.textContent = preset.charAt(0).toUpperCase() + preset.slice(1);
-    } else if (currentMode === 14) {
-        stateEl.textContent = maskReady ? 'Tracking' : 'Click subject';
-    } else if (isFaceTrackMode(currentMode)) {
-        stateEl.textContent = (faceLandmarkCache && faceLandmarkCache.length > 0)
-            ? faceLandmarkCache.length + ' face' + (faceLandmarkCache.length > 1 ? 's' : '')
-            : (window.mpFaceLandmarkerReady ? 'No face' : 'Loading...');
-    } else if (currentMode === 19) {
-        stateEl.textContent = window._bgRefFrame ? 'BG captured' : 'Capture BG first';
-    } else {
-        stateEl.textContent = '';
-    }
+    const output = document.getElementById('bt-target');
+    if (!output) return;
+    const text = currentMode === 0 ? '' : currentMode === 23 ?
+        window.HODScenes?.lookName || 'Contours' : MODE_NAMES[currentMode] || '';
+    if (output.textContent !== text) output.textContent = text;
 }
 
 // ── STATE UPDATE ──────────────────────────
@@ -4769,39 +4419,9 @@ function updateButtonStates() {
         btn.classList.toggle('active', modeValue === currentMode);
     });
 
-    // Sync tracking toggle with current mode
     const trackingToggle = document.getElementById('tracking-toggle');
     if (trackingToggle) trackingToggle.checked = currentMode > 0;
-    // Sync tracking body + dependent sections visibility
-    const trackingBody = document.getElementById('tracking-body');
-    const _detTuning = document.getElementById('detection-tuning-section');
-    const _dispSec = document.getElementById('display-section');
-    const _advSec = document.getElementById('advanced-tracking-section');
-    if (trackingBody) trackingBody.classList.toggle('tracking-off', currentMode === 0);
-    if (_detTuning) _detTuning.style.display = currentMode === 0 ? 'none' : '';
-    if (_dispSec) _dispSec.style.display = currentMode === 0 ? 'none' : '';
-    if (_advSec) _advSec.style.display = currentMode === 0 ? 'none' : '';
-    // Auto-switch detection family tab ONLY when mode changes
-    // Respects user's manual tab selection — only overrides when they pick a new mode
-    if (currentMode > 0 && !window._trackTabUserSelected) {
-        if (window._trackTabLastMode !== currentMode) {
-            window._trackTabLastMode = currentMode;
-            const analysisModes = [3,6,7,12];
-            const aiModes = [15,16,17];
-            let targetTab = 'color';
-            if (analysisModes.includes(currentMode)) targetTab = 'analysis';
-            else if (aiModes.includes(currentMode)) targetTab = 'ai';
-            document.querySelectorAll('.tracking-tab').forEach(t => {
-                const isActive = t.dataset.trackTab === targetTab;
-                t.classList.toggle('active', isActive);
-                t.setAttribute('aria-selected', isActive ? 'true' : 'false');
-            });
-            document.querySelectorAll('.tracking-tab-content').forEach(p => {
-                p.classList.toggle('active', p.dataset.trackTab === targetTab);
-            });
-        }
-    }
-    // Update status row
+    window.HODScenes?.trackChanged(currentMode);
     _updateTrackingStatusRow();
 
     // Mode-specific inline controls
@@ -4826,7 +4446,7 @@ function updateButtonStates() {
     });
 
     // Mask controls visibility
-    document.getElementById('mask-controls-group').style.display = 'none';
+    document.getElementById('mask-controls-group').style.display = currentMode === 14 ? '' : 'none';
     if (currentMode === 14) {
         let statusEl = document.getElementById('mask-status');
         let hintEl = document.getElementById('mask-hint');
@@ -4945,9 +4565,8 @@ function updateButtonStates() {
     if (ui.btnPhoto) ui.btnPhoto.disabled = !videoLoaded && !usingWebcam;
 
     // Contextual param dimming
-    const colorModes = new Set([1, 2, 5, 10, 11, 13]);
     let g1 = document.getElementById('group-1');
-    if (g1) g1.classList.toggle('param-dimmed', !colorModes.has(currentMode));
+    if (g1) g1.hidden = currentMode === 22;
 
     // Sync layer panel
     if (typeof updateLayerStates === 'function') updateLayerStates();
@@ -5007,7 +4626,8 @@ function updateTopBar() {
             if (fps !== _tbPrev.fps) {
                 _tbPrev.fps = fps;
                 el.fps.textContent = fps + ' FPS' + (_adaptiveQuality > 0 ? ' ⚡' : '');
-                el.fps.className = 'tb-status tb-fps ' + (fps >= 30 ? 'good' : fps >= 15 ? 'warn' : 'bad');
+                // Resting on purpose is not a slow computer: keep the badge green.
+                el.fps.className = 'tb-status tb-fps ' + (_studioResting || fps >= 30 ? 'good' : fps >= 15 ? 'warn' : 'bad');
             }
             // Adaptive quality: auto-reduce when sustained low FPS
             if (videoPlaying) {
@@ -5047,10 +4667,12 @@ function updateTopBar() {
         _tbPrev.hasSource = hasSource;
         if (el.empty) el.empty.classList.toggle('hidden', hasSource);
     }
-    // Mode
-    if (el.mode && currentMode !== _tbPrev.mode) {
+    // Show the same live mode as the tracking panel, including timeline changes.
+    const modeName = currentMode === 23 ? window.HODScenes?.lookName || 'Contours' : MODE_NAMES[currentMode];
+    if (el.mode && (currentMode !== _tbPrev.mode || _tbPrev.modeName !== modeName)) {
+        _tbPrev.modeName = modeName;
         _tbPrev.mode = currentMode;
-        el.mode.textContent = MODE_NAMES[currentMode] || 'OFF';
+        el.mode.textContent = modeName || 'Off';
         el.mode.classList.toggle('active', currentMode > 0);
     }
     // FX badge
@@ -5198,7 +4820,8 @@ function togglePlay() {
         // Video mode: toggle video + audio
         videoPlaying = !videoPlaying;
         if (videoPlaying) {
-             videoEl.elt.loop = (loopMode === 'loop' || loopMode === 'through');
+             // In a sequence the last clip hands back to the first, so no clip loops by itself.
+             videoEl.elt.loop = !window.HODSequence?.many && (loopMode === 'loop' || loopMode === 'through');
              if (_isMobileDevice) frameRate(60); // restore full frame rate on play
              let playPromise = videoEl.elt.play();
              if (playPromise) {
@@ -5210,7 +4833,7 @@ function togglePlay() {
              syncPlayIcon(true);
              if (typeof syncOverlayPlayback === 'function') syncOverlayPlayback(true);
              if (audioElement && audioLoaded) {
-                 let audioTime = getAudioTimeForVideo(videoEl.time());
+                 let audioTime = getAudioTimeForVideo(seqTime());
                  if (audioTime >= 0) {
                      audioElement.currentTime = audioTime;
                      audioElement.play().then(() => { audioPlaying = true; }).catch(() => { audioPlaying = false; });
@@ -5229,7 +4852,7 @@ function togglePlay() {
 
 function restartVideo() {
     if (videoEl) {
-        videoEl.time(0);
+        seekSeq(0);
         if (audioElement && audioLoaded) {
             audioElement.currentTime = Math.max(0, getAudioTimeForVideo(0));
             if (audioElement.ended || audioElement.paused) {
@@ -5269,6 +4892,37 @@ function syncUI() {
 
 let _windowResizeTimer = null;
 let _isMobileDevice = /iPhone|iPad|iPod|Android/.test(navigator.userAgent);
+// Rest: on a computer the studio drops to REST_FPS while nothing moves (no video, camera, sound,
+// recording or projection playing, and no mouse or keys for REST_AFTER_MS). Any of those brings
+// back the full frame rate on the next frame. Phones keep their own pause rule in togglePlay().
+const REST_FPS = 20, LIVE_FPS = 60, REST_AFTER_MS = 2000;
+let _studioResting = false;
+let _lastInputAt = 0;
+let _mediaCheckAt = 0, _mediaPlaying = false;
+function _noteStudioInput() {
+    _lastInputAt = performance.now();
+    if (_studioResting) { _studioResting = false; frameRate(LIVE_FPS); }
+}
+function _anyMediaPlaying(now) {
+    if (now - _mediaCheckAt < 500) return _mediaPlaying;
+    _mediaCheckAt = now;
+    _mediaPlaying = false;
+    for (const m of document.querySelectorAll('video, audio')) {
+        if (!m.paused && !m.ended && m.readyState > 2) { _mediaPlaying = true; break; }
+    }
+    return _mediaPlaying;
+}
+function _updateStudioRest() {
+    if (_isMobileDevice) return;
+    const now = performance.now();
+    const live = videoPlaying || usingWebcam || audioPlaying || isRecording || _projActive
+        || (typeof micActive !== 'undefined' && micActive)
+        || now - _lastInputAt < REST_AFTER_MS || _anyMediaPlaying(now);
+    if (live === !_studioResting) return;
+    _studioResting = !live;
+    frameRate(live ? LIVE_FPS : REST_FPS);
+}
+
 let _adaptiveQuality = 0;       // 0=full, 1=reduced CPU effects, 2=reduced resolution
 let _lowFpsCount = 0;           // consecutive low-FPS frames
 const _LOW_FPS_THRESHOLD = 25;  // below this = "low"
@@ -5320,16 +4974,39 @@ function flipCamera() {
     startWebcam(null, _currentFacingMode);
 }
 
+// Stop any pending reads before revoking a local file. p5 also adds
+// <source> elements, so clearing only the parent src leaves a live URL.
+function retireVideoSource() {
+    window.HODSequence?.reset();   // later clips go with the video they follow
+    const media = videoEl?.elt;
+    if (media) {
+        media.pause();
+        if (media.srcObject) {
+            media.srcObject.getTracks().forEach(track => track.stop());
+            media.srcObject = null;
+        }
+        media.removeAttribute('src');
+        media.querySelectorAll('source').forEach(node => node.remove());
+        media.load();
+        videoEl.remove();
+        videoEl = null;
+    }
+    if (currentVideoUrl) {
+        URL.revokeObjectURL(currentVideoUrl);
+        currentVideoUrl = null;
+    }
+    resetShaderHistory();
+}
+
 async function startWebcam(deviceId, facingMode) {
     const requestId = ++_cameraRequestId;
+    window.HodOrbit?.cancelPhoto?.();
+    ++_videoLoadGen;
     if (typeof videoAudioActive !== 'undefined' && videoAudioActive && typeof stopVideoAudio === 'function') stopVideoAudio();
     if (typeof _videoAudioSource !== 'undefined') _videoAudioSource = null;
     const vab = document.getElementById('audio-src-video');
     if (vab) { vab.disabled = true; vab.classList.remove('active'); }
-    if (videoEl) {
-        if (videoEl.elt?.srcObject) videoEl.elt.srcObject.getTracks().forEach(t => t.stop());
-        videoEl.remove(); videoEl = null;
-    }
+    retireVideoSource();
     usingWebcam = true;
     videoLoaded = false;
     videoPlaying = false;
@@ -5337,7 +5014,7 @@ async function startWebcam(deviceId, facingMode) {
     hideTimeline();
     ui.webcamBtn.classList.add('active');
     ui.fileName.innerText = 'connecting camera…';
-    currentMode = 5; _userMode = 5; _trackingLastMode = 5;
+    window.HODPoints?.prepareCamera();
     const savedDevice = facingMode ? deviceId : (deviceId || localStorage.getItem('hod-camera-device') || undefined);
     // Explicit choices must never silently connect to a different camera.
     const constraints = { audio: false, video: savedDevice
@@ -5357,6 +5034,7 @@ async function startWebcam(deviceId, facingMode) {
             : ['NotFoundError', 'OverconstrainedError'].includes(error.name) ? 'selected camera unavailable'
             : 'camera connection failed';
         ui.fileName.innerText = reason + ' — reconnect or choose another camera';
+        window.HODScenes?.report(reason + '. Reconnect or choose a video.');
         console.warn('[Camera]', error.name, error.message);
         syncPlayIcon(false);
         populateCameraDevices();
@@ -5453,12 +5131,28 @@ function stopWebcam() {
     syncPlayIcon(false);
 }
 
+function _isVideoFile(file) {
+    const ext = file.name.split('.').pop().toLowerCase();
+    return file.type.startsWith('video/') || ['mp4','mov','webm','m4v','avi','mkv','qt'].includes(ext);
+}
+
 function handleFile(event) {
     const _dbg = (msg) => { console.log('[Upload] ' + msg); if (window._uploadDebug) window._uploadDebug(msg); };
     _dbg('handleFile fired');
+    // Only the + Video picker adds clips. The demo and orbit photos always replace the video.
+    const picked = event.target === ui.fileInput ? Array.from(event.target.files || []).filter(_isVideoFile) : [];
+    if (picked.length && window.HODSequence?.canAppend()) {
+        if (typeof tlSaveState === 'function') tlSaveState();
+        picked.forEach(f => HODSequence.append(f));
+        event.target.value = '';
+        return;
+    }
     const file = event.target.files[0];
     if (!file) { _dbg('no file selected'); return; }
-    _dbg('file: ' + file.name + ' type=' + (file.type || '(empty)') + ' size=' + file.size);
+    // Several picked at once: the first replaces the video, the rest follow it as clips.
+    const _followers = picked.length > 1 && picked[0] === file ? picked.slice(1) : [];
+    window.HodOrbit?.cancelPhoto?.();   // a still from your orbit still being made won't replace this
+    _dbg('media type=' + (file.type || '(empty)'));
     // iOS Safari may report empty file.type — fall back to extension check
     const ext = file.name.split('.').pop().toLowerCase();
     const isVideo = file.type.startsWith('video/') || ['mp4','mov','webm','m4v','avi','mkv','qt'].includes(ext);
@@ -5471,14 +5165,17 @@ function handleFile(event) {
         }
         // Reset video audio source since element is being replaced
         if (typeof _videoAudioSource !== 'undefined') _videoAudioSource = null;
-        if (videoEl) { videoEl.stop(); videoEl.remove(); }
+        const gen = ++_videoLoadGen;
+        retireVideoSource();
+        videoLoaded = videoPlaying = false;
         ui.fileName.innerText = file.name;
         ui.fileName.title = file.name;
-        if (currentVideoUrl) URL.revokeObjectURL(currentVideoUrl);
+        // No song loaded: draw this video's own sound on the timeline (waveform + beats). Display only.
+        if (!window._audioFileName && file.size < 300 * 1024 * 1024 && typeof analyzeAudioForTimeline === 'function') {
+            analyzeAudioForTimeline(file, { fromVideo: true });
+        }
         currentVideoUrl = URL.createObjectURL(file);
-        _dbg('blobURL created: ' + currentVideoUrl.slice(0, 60));
         const url = currentVideoUrl;
-        const gen = ++_videoLoadGen;
         const thisUrl = url;
 
         videoEl = createVideo(url, () => {
@@ -5486,7 +5183,9 @@ function handleFile(event) {
             _dbg('createVideo callback fired — video ready');
             videoEl.volume(0); videoEl.loop(); videoEl.hide();
             videoLoaded = true; videoPlaying = true;
-            // Onboarding is handled by the guide system on page load
+            window.HODSequence?.begin(videoEl, file.name);
+            window.HODScenes?.loaded(file);
+            _followers.forEach(f => HODSequence.append(f));
             // Refresh guide + canvas overlay when video loads (discovery state changed)
             try {
                 if (typeof renderGuide === 'function') renderGuide();
@@ -5512,7 +5211,7 @@ function handleFile(event) {
             // Keep audio in sync with video — handles offset and loop modes
             window._timeupdateHandler = () => {
                 if (!audioElement || !audioLoaded || !videoPlaying) return;
-                let videoTime = videoEl.elt.currentTime;
+                let videoTime = seqTime();
                 let expectedAudioTime = getAudioTimeForVideo(videoTime);
 
                 if (loopMode === 'loop') {
@@ -5524,7 +5223,7 @@ function handleFile(event) {
                         if (drift > 0.2) audioElement.currentTime = expectedAudioTime;
                     }
                 } else if (loopMode === 'through') {
-                    if (audioElement.ended && videoEl.elt.currentTime < 1) {
+                    if (audioElement.ended && seqTime() < 1) {
                         let audioTime = getAudioTimeForVideo(0);
                         audioElement.currentTime = Math.max(0, audioTime);
                         audioElement.play().catch(() => { audioPlaying = false; });
@@ -5548,16 +5247,20 @@ function handleFile(event) {
             videoEl.elt.addEventListener('timeupdate', window._timeupdateHandler);
             window._timeupdateVideoEl = videoEl.elt;
             // Capture duration for timeline
+            const _first = videoEl.elt;
             videoEl.elt.addEventListener('loadedmetadata', () => {
-                videoDuration = videoEl.elt.duration;
-                showTimeline();
+                // In a sequence the length is the sum of the clips, set by HODSequence.
+                if (window.HODSequence?.many) return;
+                videoDuration = _first.duration;
                 renderTimelineSegments();
+                if (typeof refreshTimeline === 'function') refreshTimeline();
             });
             // Fallback if metadata already loaded
-            if (videoEl.elt.duration) {
-                videoDuration = videoEl.elt.duration;
-                showTimeline();
+            if (_first.duration && !window.HODSequence?.many) {
+                videoDuration = _first.duration;
             }
+            // The video's sound may have been read before its length was known: redraw at the real length.
+            if (typeof refreshTimeline === 'function') refreshTimeline();
         });
         _dbg('createVideo called, waiting for callback...');
         // iOS Safari: set playsinline + muted, then force play().
@@ -5592,12 +5295,16 @@ function handleFile(event) {
         }
         // Handle video load errors (unsupported format, corrupt file)
         if (videoEl && videoEl.elt) {
+            videoEl.elt.addEventListener('seeked', () => {
+                if (gen === _videoLoadGen) resetShaderHistory();
+            });
             videoEl.elt.addEventListener('error', (e) => {
                 if (gen !== _videoLoadGen) return;
                 const err = videoEl.elt.error;
                 _dbg('VIDEO ERROR: code=' + (err?.code || '?') + ' msg=' + (err?.message || 'none'));
                 videoLoaded = false; videoPlaying = false;
                 ui.fileName.innerText = 'video failed to load';
+                window.HODScenes?.failed(file);
                 syncPlayIcon(false);
                 if (currentVideoUrl === thisUrl) { URL.revokeObjectURL(currentVideoUrl); currentVideoUrl = null; }
             }, { once: true });
@@ -5631,9 +5338,30 @@ function changeValue(amount) {
     syncUI();
 }
 
+// ── Which slider belongs to a parameter ─────────────────
+// Music sync and Randomize need each parameter's real slider (its min and max). Matching by id alone missed
+// names like exposureEV (slider-exposure-ev), so sync fell back to 0..100 and could push exposure to +10 stops.
+// Tries the id, then the id with dashes removed, then the slider's own setter. Returns null when nothing
+// matches, so callers leave that parameter alone instead of guessing a range.
+function findParamControl(effectName, p) {
+    let uiCfg = FX_UI_CONFIG[effectName];
+    if (!uiCfg || !p || !p.v) return null;
+    let sliders = uiCfg.controls.filter(c => c.type === 'slider' && c.sid);
+    let dashed = p.v.replace(/([A-Z])/g, '-$1').toLowerCase();
+    let flat = p.v.toLowerCase();
+    let squash = (sid) => sid.replace(/^slider-/, '').replace(/-/g, '').toLowerCase();
+    let ctrl = sliders.find(c => c.sid.includes(dashed))
+        || sliders.find(c => squash(c.sid).endsWith(flat))
+        || sliders.find(c => typeof c.setter === 'function' && new RegExp('\\b' + p.v + '\\s*=(?!=)').test(String(c.setter)));
+    if (!ctrl) return null;
+    // Explicit units survive minification. A slider with scale 10 displays tenths.
+    return ctrl;
+}
+
 // ── RECORDING ─────────────────────────────
 
 function toggleRecording() {
+    if (recordingPending) return;   // still choosing where to save
     if (isRecording) {
         stopRecording();
     } else {
@@ -5641,27 +5369,72 @@ function toggleRecording() {
     }
 }
 
-function startRecording() {
+function recordingSourceReady() {
+    return videoLoaded && videoEl && isFinite(videoW) && videoW > 0 && isFinite(videoH) && videoH > 0;
+}
+
+// opts.inMemory: short takes started by code (a piece), which can't open a save dialog and don't need one
+function startRecording(opts) {
+    if (globalThis.HODLooks?.active) {
+        document.getElementById('studio-keep')?.focus();
+        return;
+    }
+    const warning = document.getElementById('delay-status')?.textContent;
+    if (warning && !confirm(warning + ' Record anyway?')) return;
     // Guard: a source must be loaded, otherwise videoW/H are undefined and the
     // recording canvas gets a zero/NaN size — producing an invalid capture.
-    if (!videoLoaded || !videoEl || !isFinite(videoW) || videoW <= 0 || !isFinite(videoH) || videoH <= 0) {
+    if (!recordingSourceReady()) {
         let tbRec = document.getElementById('tb-record');
         if (tbRec) { tbRec.style.borderColor = '#ff4444'; setTimeout(() => { tbRec.style.borderColor = ''; }, 600); }
+        if (window.HODExport) HODExport.say('load a video first, then record');
         return;
     }
     initAudioContext();
+    const exportSet = window.HODExport ? HODExport.settings() : { size: 'source', format: 'webm', fps: 30, quality: 'high', toFile: false };
+    // Format from Render Settings (the chosen format first, if this browser can make it)
+    const mimeType = window.HODExport
+        ? HODExport.pickMime(exportSet.format, (m) => MediaRecorder.isTypeSupported(m))
+        : (MediaRecorder.isTypeSupported('video/mp4') ? 'video/mp4' : 'video/webm');
+    if (opts && opts.inMemory) exportSet.toFile = false;
+    if (!exportSet.toFile) { beginRecording(exportSet, mimeType, null, ''); return; }
+    // Chrome/Edge: write the take straight to a file the person picks now (the picker needs this click)
+    recordingPending = true;
+    HODExport.say('choose where to save the recording');
+    HODExport.openTakeFile(mimeType.startsWith('video/mp4') ? 'mp4' : 'webm').then((file) => {
+        recordingPending = false;
+        if (!file) { HODExport.say('recording cancelled · nothing was saved'); return; }
+        if (!recordingSourceReady()) { try { file.writable.abort(); } catch (e) {} HODExport.say('load a video first, then record'); return; }
+        beginRecording(exportSet, mimeType, file, '');
+    }).catch((err) => {
+        recordingPending = false;
+        console.warn('Could not open a file for the recording', err);
+        beginRecording(exportSet, mimeType, null, ' · could not open a file, so this take is kept in memory');
+    });
+}
+
+// Simple in-memory sink for when hod-export.js is missing
+function _plainTakeSink() {
+    const chunks = []; let bytes = 0;
+    return { toFile: false, get bytes() { return bytes; }, add(d) { if (d && d.size) { chunks.push(d); bytes += d.size; } },
+        finish(type) { const blob = new Blob(chunks, { type }); chunks.length = 0; return Promise.resolve({ blob, bytes, error: null }); } };
+}
+
+function beginRecording(exportSet, mimeType, file, extraNote) {
     // Use original video resolution for recording (sharp output)
     let pd = pixelDensity();
-    let srcW = videoEl ? (videoEl.videoWidth || videoEl.width) : 0;
-    let srcH = videoEl ? (videoEl.videoHeight || videoEl.height) : 0;
-    let dispW = Math.round(videoW * pd);
-    let dispH = Math.round(videoH * pd);
-    // Use original video res if available, otherwise display res
-    let recW = srcW > 0 ? srcW : dispW;
-    let recH = srcH > 0 ? srcH : dispH;
+    // A sequence records at its frame: the first clip's size.
+    let frame = window.HODSequence?.many ? HODSequence.frameSize : null;
+    let srcW = frame ? frame.w : videoEl ? (videoEl.videoWidth || videoEl.width) : 0;
+    let srcH = frame ? frame.h : videoEl ? (videoEl.videoHeight || videoEl.height) : 0;
+    let dispW = Math.round(frameW * pd);
+    let dispH = Math.round(frameH * pd);
+    // Size from Render Settings: the video's own size, or 720p / 1080p / 4K on its short side
+    let baseW = srcW > 0 ? srcW : dispW;
+    let baseH = srcH > 0 ? srcH : dispH;
+    let outSize = window.HODExport ? HODExport.outputSize(exportSet.size, baseW, baseH) : null;
     // Codec requires even dimensions
-    recW = Math.round(recW / 2) * 2;
-    recH = Math.round(recH / 2) * 2;
+    let recW = outSize ? outSize.w : Math.round(baseW / 2) * 2;
+    let recH = outSize ? outSize.h : Math.round(baseH / 2) * 2;
     recordingCanvas = document.createElement('canvas');
     recordingCanvas.width = recW;
     recordingCanvas.height = recH;
@@ -5674,7 +5447,11 @@ function startRecording() {
     recordingVideoTrack = canvasStream.getVideoTracks()[0];
 
     let combinedStream;
-    if (audioLoaded && audioContext && audioGainNode) {
+    // A song from your orbit stays out of the file: it plays beside the piece on your orbit page instead.
+    const takeSong = typeof orbitSongIsTheSound === 'function' && orbitSongIsTheSound() ? { ...window._hodOrbitSong } : null;
+    if (takeSong) {
+        combinedStream = canvasStream;
+    } else if (audioLoaded && audioContext && audioGainNode) {
         recordingAudioDest = audioContext.createMediaStreamDestination();
         audioGainNode.connect(recordingAudioDest);
         const audioTrack = recordingAudioDest.stream.getAudioTracks()[0];
@@ -5684,44 +5461,104 @@ function startRecording() {
     }
 
     recordedChunks = [];
-    const mimeType = MediaRecorder.isTypeSupported('video/mp4;codecs=avc1,opus')
-        ? 'video/mp4;codecs=avc1,opus'
-        : MediaRecorder.isTypeSupported('video/mp4')
-            ? 'video/mp4'
-            : MediaRecorder.isTypeSupported('video/webm;codecs=vp9,opus')
-                ? 'video/webm;codecs=vp9,opus'
-                : MediaRecorder.isTypeSupported('video/webm;codecs=vp8,opus')
-                    ? 'video/webm;codecs=vp8,opus'
-                    : 'video/webm';
+    let bitrate = window.HODExport
+        ? HODExport.bitrate(exportSet.quality, recordingCanvas.width, recordingCanvas.height)
+        : Math.max(20000000, Math.round(recordingCanvas.width * recordingCanvas.height * 16));
+    recordingPacer = window.HODExport ? HODExport.makePacer(exportSet.fps) : null;
 
-    // Scale bitrate to resolution: ~30 Mbps for 1080p, ~50 Mbps for 4K
-    // Higher multiplier reduces VP9/VP8 quality fluctuation between keyframes
-    let pixels = recordingCanvas.width * recordingCanvas.height;
-    let bitrate = Math.max(20000000, Math.round(pixels * 16));
+    try {
+        mediaRecorder = new MediaRecorder(combinedStream, { mimeType, videoBitsPerSecond: bitrate });
+    } catch (err) {
+        if (file) { try { file.writable.abort(); } catch (e) {} }
+        failedRecordingStart(err);
+        return;
+    }
+    const ext = mimeType.startsWith('video/mp4') ? 'mp4' : 'webm';
+    const wantedFmt = exportSet.format === 'mp4' ? 'video/mp4' : 'video/webm';
+    const fmtNote = mimeType.startsWith(wantedFmt) ? '' : ` · this browser can't make ${exportSet.format.toUpperCase()}, so it saves as ${ext.toUpperCase()}`;
 
-    mediaRecorder = new MediaRecorder(combinedStream, { mimeType, videoBitsPerSecond: bitrate });
-
-    mediaRecorder.ondataavailable = (e) => {
-        if (e.data.size > 0) recordedChunks.push(e.data);
+    // Each take has its own sink, so a quick stop-then-record can't mix two takes into one file.
+    // File takes are written to disk as they record; memory takes stop by themselves before they can crash the tab.
+    const recorder = mediaRecorder;
+    const stopThisTake = (note) => { recordingStopNote = note; if (mediaRecorder === recorder && isRecording) stopRecording(); };
+    const sink = window.HODExport ? HODExport.makeTakeSink({
+        writable: file ? file.writable : null,
+        onLimit: (bytes) => stopThisTake(`stopped by itself at ${HODExport.mb(bytes)} so the tab doesn't run out of memory`),
+        onError: (err) => { console.error('Recording file write failed', err); stopThisTake('the file stopped saving (is the disk full?)'); },
+    }) : _plainTakeSink();
+    recordingStopNote = '';
+    const take = window.HODRecordings?.begin({
+        type: mimeType, ext, width: recW, height: recH, fps: exportSet.fps, quality: exportSet.quality,
+        file: file?.name || '', audio: combinedStream.getAudioTracks().length > 0
+    }, recordingCanvas);
+    recorder.ondataavailable = (e) => {
+        sink.add(e.data);
+        take?.chunk(e.data);
     };
 
-    mediaRecorder.onstop = () => {
-        lastRecordedBlob = new Blob(recordedChunks, { type: mimeType });
-        lastRecordedExt = mimeType.startsWith('video/mp4') ? 'mp4' : 'webm';
-        recordedChunks = [];
-        if (ui.btnSave) ui.btnSave.style.borderColor = '#e5e5e5';
-        let tbSaveEl = document.getElementById('tb-save');
-        if (tbSaveEl) tbSaveEl.style.borderColor = '#e5e5e5';
+    recorder.onstop = () => {
+        take?.stopped();
+        sink.finish(mimeType).then(async (res) => {
+            let blob = res.blob;
+            // a file take: hand on the saved file (read from disk, not memory) so Save and Add to orbit still work
+            if (file && res.kept) { try { blob = await file.handle.getFile(); } catch (e) { blob = null; } }
+            if (blob?.size) take?.finish(blob, file?.handle, !!res.error);
+            else take?.cancel();
+            lastRecordedBlob = blob && blob.size ? blob : null;
+            lastRecordedSong = lastRecordedBlob ? takeSong : null;
+            lastRecordedExt = ext;
+            lastRecordedSavedAs = file && res.kept ? file.name : '';   // already on disk: Save mustn't download a second copy
+            if (ui.btnSave) ui.btnSave.style.borderColor = '#e5e5e5';
+            let tbSaveEl = document.getElementById('tb-save');
+            if (tbSaveEl) tbSaveEl.style.borderColor = '#e5e5e5';
+            if (!window.HODExport) return;
+            const note = (recordingStopNote ? recordingStopNote + ' · ' : '') + (takeSong ? 'no sound in the file: ' + (takeSong.name || 'your song') + ' plays beside it on your orbit · ' : '');
+            recordingStopNote = '';
+            HODExport.syncButtons(isRecording, !!lastRecordedBlob && !lastRecordedSavedAs);
+            if (file && res.error && res.kept) HODExport.say(`${note}saving stopped part way · ${file.name} keeps the first ${HODExport.mb(res.bytes)}`);
+            else if (file && res.error) HODExport.say(`${note}couldn't save to ${file.name} · nothing was saved, try again`);
+            else if (file) HODExport.say(`${note}saved to ${file.name} · ${recW}×${recH}, ${ext.toUpperCase()}, ${HODExport.mb(res.bytes)}`);
+            else HODExport.say(lastRecordedBlob
+                ? `${note}ready · ${recW}×${recH}, ${ext.toUpperCase()}, ${HODExport.mb(res.bytes)} · open Recordings to preview or download`
+                : 'nothing was recorded · try again');
+        });
+    };
+    recorder.onerror = (e) => {
+        console.error('Recording error', e && e.error);
+        recordingStopNote = 'recording stopped because of an error';
+        if (mediaRecorder === recorder && isRecording) stopRecording();
     };
 
-    // No timeslice — collect all data on stop to avoid chunk boundary quality drops
-    mediaRecorder.start();
+    // A chunk every second: file takes write as they go, memory takes can be measured (no seams, checked)
+    try { recorder.start(window.HODExport ? HODExport.TIMESLICE_MS : undefined); } catch (err) {
+        take?.cancel();
+        mediaRecorder = null;
+        if (file) { try { file.writable.abort(); } catch (e) {} }
+        failedRecordingStart(err); return;
+    }
     isRecording = true;
     recordingStartTime = millis();
     if (ui.btnRecord) { ui.btnRecord.classList.add('recording'); ui.btnRecord.innerHTML = `<svg viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12"/></svg> Stop`; }
     if (ui.tlBtnRecord) { ui.tlBtnRecord.classList.add('recording'); ui.tlBtnRecord.innerHTML = `<svg viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12"/></svg>`; }
     let tbRec = document.getElementById('tb-record');
     if (tbRec) tbRec.classList.add('recording');
+    if (window.HODExport) {
+        HODExport.syncButtons(true, !!lastRecordedBlob && !lastRecordedSavedAs);
+        const where = file
+            ? ` · saving to ${file.name} as it records`
+            : ` · kept in memory, stops by itself at ${HODExport.mb(HODExport.MEMORY_LIMIT)} (${HODExport.aboutTime(HODExport.memorySeconds(bitrate))} at this size)`
+              + (HODExport.canSaveWhileRecording() ? '' : ' · this browser can\'t save while recording; use Chrome or Edge for long takes');
+        HODExport.say(`recording ${recW}×${recH} at ${exportSet.fps} fps${where}${fmtNote}${extraNote || ''} · press STOP when you are done`);
+    }
+}
+
+// Recording couldn't start: let go of the capture track and audio link, and say so
+function failedRecordingStart(err) {
+    console.error('Recording could not start', err);
+    if (recordingAudioDest && audioGainNode) { try { audioGainNode.disconnect(recordingAudioDest); } catch (e) {} recordingAudioDest = null; }
+    if (recordingVideoTrack) { try { recordingVideoTrack.stop(); } catch (e) {} recordingVideoTrack = null; }
+    recordingCanvas = null; recordingCtx = null; recordingPacer = null;
+    if (window.HODExport) HODExport.say('recording could not start in this browser · try the other format');
 }
 
 function stopRecording() {
@@ -5743,9 +5580,12 @@ function stopRecording() {
     if (ui.tlBtnRecord) { ui.tlBtnRecord.classList.remove('recording'); ui.tlBtnRecord.innerHTML = `<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/></svg>`; }
     let tbRec = document.getElementById('tb-record');
     if (tbRec) tbRec.classList.remove('recording');
+    recordingPacer = null;
+    if (window.HODExport) HODExport.syncButtons(false, !!lastRecordedBlob && !lastRecordedSavedAs);
 }
 
 function saveRecording() {
+    if (lastRecordedSavedAs && window.HODExport) { HODExport.say(`already saved as ${lastRecordedSavedAs} while recording`); return; }
     if (!lastRecordedBlob) {
         let tbSave = document.getElementById('tb-save');
         if (tbSave) { tbSave.style.borderColor = '#ff4444'; setTimeout(() => { tbSave.style.borderColor = ''; }, 600); }
@@ -5756,9 +5596,13 @@ function saveRecording() {
     a.href = url;
     let d = new Date();
     let ts = `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}_${String(d.getHours()).padStart(2,'0')}${String(d.getMinutes()).padStart(2,'0')}${String(d.getSeconds()).padStart(2,'0')}`;
-    a.download = `hues-of-dispositions-${ts}.${lastRecordedExt || 'webm'}`;
+    a.download = window.HODRecordings?.latestName() || `hues-of-dispositions-${ts}.${lastRecordedExt || 'webm'}`;
+    document.body.appendChild(a);
     a.click();
-    URL.revokeObjectURL(url);
+    a.remove();
+    // Revoking right away can cancel the download in some browsers; give it a moment
+    setTimeout(() => URL.revokeObjectURL(url), 10000);
+    if (window.HODExport) HODExport.say(`saved as ${a.download} · check your downloads`);
 }
 
 function saveScreenshot() {
@@ -5796,7 +5640,12 @@ function keyPressed(event) {
     let e = event instanceof KeyboardEvent ? event : {};
     let tag = document.activeElement.tagName;
 
-    // Spacebar always toggles play/pause regardless of focus — prevent checkboxes/buttons from hijacking it
+    if (document.activeElement.closest('#onboarding-overlay')) return;
+    if (keyCode === ESCAPE && !_helpVisible && !_settingsVisible && window.HODWorkspace?.escape()) return false;
+    if (document.activeElement.closest('#top-bar button') && [13, 32].includes(keyCode)) return;
+    if (document.activeElement.closest('#hod-scenes') &&
+        (document.activeElement.matches('input,select,textarea') || [13,32].includes(keyCode))) return;
+    // Outside the performance controls, space toggles playback.
     if (key === ' ') {
         if (e.preventDefault) e.preventDefault();
         togglePlay();
@@ -6035,7 +5884,7 @@ function keyPressed(event) {
     if ((keyIsDown(91) || keyIsDown(93) || keyIsDown(17)) && (key === 'v' || key === 'V') && clipboardSegments.length > 0) {
         tlSaveState();
         let currentTime = (tlRulerMode === 'audio' && audioElement && audioLoaded)
-            ? audioElement.currentTime : (videoEl ? videoEl.time() : 0);
+            ? audioElement.currentTime : seqTime();
         let tlDur = getTimelineDuration();
         if (tlDur > 0) {
             let earliest = Math.min(...clipboardSegments.map(s => s.startTime));
@@ -6064,14 +5913,14 @@ function keyPressed(event) {
     }
 
     if (keyCode === LEFT_ARROW && videoLoaded && videoDuration > 0) {
-        let t = Math.max(0, videoEl.time() - 5);
-        videoEl.time(t);
+        let t = Math.max(0, seqTime() - 5);
+        seekSeq(t);
         if (audioElement && audioLoaded) audioElement.currentTime = Math.max(0, getAudioTimeForVideo(t));
         return false;
     }
     if (keyCode === RIGHT_ARROW && videoLoaded && videoDuration > 0) {
-        let t = Math.min(videoDuration, videoEl.time() + 5);
-        videoEl.time(t);
+        let t = Math.min(videoDuration, seqTime() + 5);
+        seekSeq(t);
         if (audioElement && audioLoaded) audioElement.currentTime = Math.max(0, getAudioTimeForVideo(t));
         return false;
     }
@@ -6117,7 +5966,7 @@ function keyPressed(event) {
 
 function mouseDragged(evt) {
     let el = evt ? evt.target : document.elementFromPoint(winMouseX, winMouseY);
-    if (el && el.closest('.panel, #timeline-container, .modal-overlay, #settings-overlay, #top-bar')) return;
+    if (el && el.closest('.panel, #hod-scenes, #timeline-container, .modal-overlay, #settings-overlay, #top-bar')) return;
     if (mouseButton === RIGHT && mouseX > 0) {
         let delta = (mouseX - lastX) * 0.2;
         if (currentParam !== 4) {
@@ -6154,7 +6003,7 @@ function mousePressed(evt) {
     // Don't handle clicks that landed on UI elements (buttons, inputs, panels)
     // Use the actual event target or clientX/Y for viewport-correct element detection
     let el = evt ? evt.target : document.elementFromPoint(winMouseX, winMouseY);
-    if (el && el.closest('.panel, #timeline-container, .modal-overlay, #settings-overlay, #top-bar, .drawer-toggle, .panel-overlay')) return;
+    if (el && el.closest('.panel, #hod-scenes, #timeline-container, .modal-overlay, #settings-overlay, #top-bar, .drawer-toggle, .panel-overlay')) return;
     // Only handle canvas clicks — bail if click wasn't on our canvas
     if (el && el.tagName !== 'CANVAS') return;
     if (mouseButton === RIGHT) { lastX = mouseX; return false; }
@@ -6561,11 +6410,18 @@ function _syncProjSize() {
     _projCanvas.style.height = h + 'px';
 }
 
-function closeProjectionWindow() {
-    if (_projWindow && !_projWindow.closed) {
-        _projWindow.close();
+async function closeProjectionWindow() {
+    const target = _projWindow;
+    if (target && !target.closed) {
+        // WebKit can leave the window open if close races fullscreen exit.
+        // The operator can also close or replace the window while we wait.
+        try {
+            const doc = target.document;
+            if (doc.fullscreenElement) await doc.exitFullscreen();
+        } catch (_) { /* Closing is still possible if fullscreen is unavailable. */ }
+        if (!target.closed) target.close();
     }
-    _onProjWindowClosed();
+    if (_projWindow === target) _onProjWindowClosed();
 }
 
 function _onProjWindowClosed() {

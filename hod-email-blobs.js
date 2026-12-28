@@ -15,7 +15,7 @@ const HODEmailBlobs = (() => {
 
     function showSelection() {
         const count = document.getElementById('email-blob-current');
-        count.textContent = cards.length ? `Email ${selectedIndex + 1} of ${cards.length}` : 'No email selected';
+        count.textContent = cards.length ? `Picture ${selectedIndex + 1} of ${cards.length}` : 'No picture selected';
         document.getElementById('email-blob-prev').disabled = cards.length < 2;
         document.getElementById('email-blob-next').disabled = cards.length < 2;
     }
@@ -59,7 +59,7 @@ const HODEmailBlobs = (() => {
             for (let i = 0; i < entries.length; i++) {
                 if (token !== generation) return;
                 try { pending.push(await decode(entries[i])); } catch (_) { failed++; }
-                if (token === generation) status.textContent = `Loading emails ${i + 1}/${entries.length}…`;
+                if (token === generation) status.textContent = `Loading pictures ${i + 1}/${entries.length}…`;
             }
             if (token !== generation) return;
             if (pending.length) {
@@ -69,7 +69,7 @@ const HODEmailBlobs = (() => {
                 showSelection();
             }
             status.textContent = cards.length
-                ? `${cards.length} emails ready${failed ? ` · ${failed} images could not load` : ''}`
+                ? `${cards.length} pictures ready${failed ? ` · ${failed} images could not load` : ''}`
                 : 'No images loaded. Choose PNG, JPEG, or WebP files.';
         } finally {
             release(pending);
@@ -81,7 +81,7 @@ const HODEmailBlobs = (() => {
         attemptedLocal = true;
         const token = ++generation;
         loading = true;
-        status.textContent = 'Loading local collection…';
+        status.textContent = 'Loading…';
         try {
             const response = await fetch('local-email-blobs/manifest.json', { cache: 'no-store' });
             if (!response.ok) throw new Error('Collection unavailable');
@@ -95,7 +95,7 @@ const HODEmailBlobs = (() => {
         } catch (_) {
             if (token === generation) {
                 loading = false;
-                status.textContent = `Local collection unavailable. Use LOAD IMAGES.${cards.length ? ` ${cards.length} emails still ready.` : ''}`;
+                status.textContent = `Use LOAD IMAGES to choose your pictures.${cards.length ? ` ${cards.length} pictures still ready.` : ''}`;
             }
         }
     }
@@ -113,6 +113,10 @@ const HODEmailBlobs = (() => {
         void load(files.map(file => ({ file })), ++generation);
     });
     document.getElementById('email-blob-reload').addEventListener('click', loadLocal);
+    // The private local collection never ships with the app; its button only appears where the files exist.
+    fetch('local-email-blobs/manifest.json', { method: 'HEAD', cache: 'no-store' })
+        .then(r => { if (r.ok) document.getElementById('email-blob-reload').hidden = false; })
+        .catch(() => {});
     document.getElementById('email-blob-prev').addEventListener('click', () => advance(-1));
     document.getElementById('email-blob-next').addEventListener('click', () => advance(1));
     document.getElementById('email-blob-hold').addEventListener('click', event => {
@@ -130,7 +134,7 @@ const HODEmailBlobs = (() => {
         controls.hidden = button.dataset.value !== 'email';
         const persistence = document.getElementById('persistence-toggle');
         if (!controls.hidden && !persistence.checked) persistence.click();
-        if (!controls.hidden && !attemptedLocal && !cards.length && !loading) void loadLocal();
+        if (!controls.hidden && !attemptedLocal && !cards.length && !loading && !document.getElementById('email-blob-reload').hidden) void loadLocal();
     });
 
     function drawFrame(points) {

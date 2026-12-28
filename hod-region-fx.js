@@ -562,7 +562,7 @@ function flushRegionFXInverted(canvasEl) {
 
 // Apply a region effect to an arbitrary rectangle (e.g. hand-drawn frame)
 // x, y, w, h in screen-pixel coords. mode: one of _REGION_MODES. intensity: 0..1
-function applyRegionFXToRect(x, y, w, h, mode, intensity, canvasEl, inverted, fusion) {
+function applyRegionFXToRect(x, y, w, h, mode, intensity, canvasEl, inverted, fusion, lifeAlpha = 1) {
     if (!_regionGL || !canvasEl) return;
 
     // Clamp rect to canvas bounds
@@ -577,7 +577,7 @@ function applyRegionFXToRect(x, y, w, h, mode, intensity, canvasEl, inverted, fu
     if (rw < 2 || rh < 2) return;
 
     // fusion is a boolean flag — `|| 'normal'` made it always truthy, forcing alpha to 0.5
-    _applyRegionFXCore(x1, y1, rw, rh, mode, intensity, canvasEl, inverted || false, !!fusion);
+    _applyRegionFXCore(x1, y1, rw, rh, mode, intensity, canvasEl, inverted || false, !!fusion, lifeAlpha);
 }
 
 // Shared core — takes already-clamped rect. Handles texture upload, render pass, composite.

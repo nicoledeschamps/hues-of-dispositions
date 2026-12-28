@@ -51,7 +51,12 @@ function createPersonMaskTracker(loadModel) {
             }
             return field;
         },
-        state() { return { status, error }; },
+        invalidate() {
+            field = null;
+            lastRun = -Infinity;
+            if (model) status = 'ready';
+        },
+        state() { return { status, error, lastRun }; },
         dispose() {
             epoch++; model?.close(); model = null; field = null;
             loading = false; status = 'idle'; lastRun = -Infinity;
@@ -72,6 +77,10 @@ if (typeof window !== 'undefined') {
         });
     });
     let lastUsed = 0;
+    window.sampleMotionPerson = image => {
+        lastUsed = performance.now();
+        return window.HODPersonMask.update(image,lastUsed,50);
+    };
     window.updateParticlePersonMask = (image, now, separation) => {
         lastUsed = now;
         const mask = window.HODPersonMask.update(image, now, separation);

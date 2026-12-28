@@ -16,11 +16,38 @@ function initAudioContext() {
 function handleAudioFile(event) {
     const file = event.target.files[0];
     if (!file) return;
+    window._hodOrbitSong = null; // your own file: it goes into recordings as before
+    cancelOrbitSong();
+    useSongBlob(file, file.name);
+}
+
+// A song from your orbit (hod-orbit.js): its 30-second preview, fetched as a file so beats and the timeline
+// work the same as an uploaded song. While it is the sound, recordings leave it out (see startRecording):
+// on your orbit page the piece plays it from Spotify or Apple beside the video instead.
+async function useOrbitSong(song, clipUrl, isCurrent = () => true) {
+    const res = await fetch(clipUrl, { credentials: 'omit' });
+    if (!res.ok) throw new Error('preview ' + res.status);
+    const blob = await res.blob();
+    if (!isCurrent()) return false; // you picked something else while it loaded: that choice wins
+    if (!blob.size || /^(text\/|application\/(json|xml))/.test(blob.type || '')) throw new Error('not audio'); // an error page, not a song
+    const label = (song.name || 'a song') + ' · ' + (song.provider === 'spotify' ? 'spotify' : 'apple music') + ' preview';
+    useSongBlob(blob, label);
+    window._hodOrbitSong = { provider: song.provider, id: song.id, country: song.country || '', name: song.name || '', clip: clipUrl };
+    return true;
+}
+// Any other sound you choose (a file, the mic, video sound) drops an orbit preview that is still loading.
+function cancelOrbitSong() { if (window.HodOrbit && typeof window.HodOrbit.cancelSong === 'function') window.HodOrbit.cancelSong(); }
+// Is a song from your orbit what drives (and would be heard in) a recording right now?
+function orbitSongIsTheSound() {
+    return !!window._hodOrbitSong && audioLoaded && !micActive && !(typeof videoAudioActive !== 'undefined' && videoAudioActive);
+}
+
+function useSongBlob(file, name) {
     initAudioContext();
 
     // Switching to a file source — tear down any live mic/video-audio first so their
     // streams and source-state flags don't stay active and desynced from the UI.
-    if (typeof micActive !== 'undefined' && micActive && typeof stopMicrophone === 'function') stopMicrophone();
+    if (micActive || micRequest) stopMicrophone();
     if (typeof videoAudioActive !== 'undefined' && videoAudioActive && typeof stopVideoAudio === 'function') stopVideoAudio();
 
     // Clean up previous
@@ -30,12 +57,12 @@ function handleAudioFile(event) {
     if (audioGainNode) { try { audioGainNode.disconnect(); } catch(e){} }
     if (audioObjectUrl) { URL.revokeObjectURL(audioObjectUrl); }
 
-    ui.audioName.innerText = file.name;
-    window._audioFileName = file.name;  // Save for restore after mic/video stop
+    ui.audioName.innerText = name;
+    window._audioFileName = name;  // Save for restore after mic/video stop
     // Set tooltip for truncated names on both the container and the name element
-    ui.audioName.title = file.name;
+    ui.audioName.title = name;
     let audioContainer = document.getElementById('audio-input-container');
-    if (audioContainer) audioContainer.title = file.name;
+    if (audioContainer) audioContainer.title = name;
     const url = URL.createObjectURL(file);
     audioObjectUrl = url;
 
@@ -93,7 +120,7 @@ function handleAudioFile(event) {
 
             // Only auto-play audio if video is currently playing
             if (videoPlaying) {
-                let startTime = getAudioTimeForVideo(videoEl ? videoEl.time() : 0);
+                let startTime = getAudioTimeForVideo(seqTime());
                 if (startTime >= 0) {
                     audioElement.currentTime = startTime;
                     audioElement.play().then(() => { audioPlaying = true; }).catch(() => { audioPlaying = false; });
@@ -108,7 +135,7 @@ function handleAudioFile(event) {
     }, { once: true });
 }
 
-function getAudioEnergy() {
+function getAudioEnergy(ticks = 1) {
     if (!audioAnalyser || !frequencyData) return { band: 0, bass: 0, mid: 0, treble: 0, overall: 0 };
     audioAnalyser.getByteFrequencyData(frequencyData);
     window._audioFFTFrame = typeof frameCount !== 'undefined' ? frameCount : 0; // Mark FFT as fresh this frame
@@ -146,10 +173,11 @@ function getAudioEnergy() {
 
     // Auto-gain: only apply if enabled
     if (autoGainEnabled) {
-        autoGainMax.band = Math.max(autoGainMax.band * AUTO_GAIN_DECAY, band, AUTO_GAIN_FLOOR);
-        autoGainMax.bass = Math.max(autoGainMax.bass * AUTO_GAIN_DECAY, bass, AUTO_GAIN_FLOOR);
-        autoGainMax.mid = Math.max(autoGainMax.mid * AUTO_GAIN_DECAY, mid, AUTO_GAIN_FLOOR);
-        autoGainMax.treble = Math.max(autoGainMax.treble * AUTO_GAIN_DECAY, treble, AUTO_GAIN_FLOOR);
+        const gainDecay = Math.pow(AUTO_GAIN_DECAY, ticks);
+        autoGainMax.band = Math.max(autoGainMax.band * gainDecay, band, AUTO_GAIN_FLOOR);
+        autoGainMax.bass = Math.max(autoGainMax.bass * gainDecay, bass, AUTO_GAIN_FLOOR);
+        autoGainMax.mid = Math.max(autoGainMax.mid * gainDecay, mid, AUTO_GAIN_FLOOR);
+        autoGainMax.treble = Math.max(autoGainMax.treble * gainDecay, treble, AUTO_GAIN_FLOOR);
 
         band = band / autoGainMax.band;
         bass = bass / autoGainMax.bass;
@@ -172,18 +200,55 @@ function getAudioEnergy() {
     return { band, bass, mid, treble, overall };
 }
 
+// ── Audio clock math (no p5 or DOM dependencies) ──
+function audioTicks(elapsedMs) {
+    return Math.min(6, Math.max(0, elapsedMs * .06));
+}
+
+function audioApproach(rate, ticks) {
+    return 1 - Math.pow(1 - rate, ticks);
+}
+
+function estimateTempo(times) {
+    const gaps = [];
+    for (let k = 1; k < times.length; k++) {
+        const dt = times[k] - times[k - 1];
+        if (dt > 300 && dt < 2000) gaps.push(dt);
+    }
+    if (gaps.length < 3) return 0;
+    gaps.sort((a, b) => a - b);
+    const median = gaps[Math.floor(gaps.length / 2)];
+    // A missed kick should not pull every subsequent bar off tempo.
+    const close = gaps.filter(gap => Math.abs(gap - median) <= .16 * median);
+    if (close.length < 3 || close.length * 2 < gaps.length) return 0;
+    return 60000 * close.length / close.reduce((a, b) => a + b, 0);
+}
+// ── End audio clock math ──
+
+let previousAudioMs = null;
+// All live controls follow the same audio sample, even on a slow or repeated draw.
+let audioFrameTicks = 0;
 function updateSmoothedAudio() {
-    if (!audioLoaded || (!audioPlaying && !micActive && !videoAudioActive)) {
+    audioFrameTicks = 0;
+    if (!audioLoaded || !audioContext || (!audioPlaying && !micActive && !(videoAudioActive && videoPlaying))) {
         smoothBass = lerp(smoothBass, 0, 0.05);
         smoothMid = lerp(smoothMid, 0, 0.05);
         smoothTreble = lerp(smoothTreble, 0, 0.05);
         smoothOverall = lerp(smoothOverall, 0, 0.05);
         smoothBand = lerp(smoothBand, 0, 0.05);
+        if (previousAudioMs !== null) resetBandDetectors();
+        if (ui.audioMeterFill) ui.audioMeterFill.style.width = '0%';
         return;
     }
-    const raw = getAudioEnergy();
-    let attackRate = 0.55;
-    let releaseRate = map(releaseSpeed, 0, 100, 0.03, 0.5);
+    const ms = audioContext.currentTime * 1000;
+    if (ms === previousAudioMs) return;
+    if (previousAudioMs !== null && (ms < previousAudioMs || ms - previousAudioMs > 500)) resetBandDetectors();
+    const ticks = previousAudioMs === null ? 1 : audioTicks(ms - previousAudioMs);
+    audioFrameTicks = ticks;
+    previousAudioMs = ms;
+    const raw = getAudioEnergy(ticks);
+    const attackRate = audioApproach(.55, ticks);
+    const releaseRate = audioApproach(map(releaseSpeed, 0, 100, .03, .5), ticks);
     smoothBass = lerp(smoothBass, raw.bass, raw.bass > smoothBass ? attackRate : releaseRate);
     smoothMid = lerp(smoothMid, raw.mid, raw.mid > smoothMid ? attackRate : releaseRate);
     smoothTreble = lerp(smoothTreble, raw.treble, raw.treble > smoothTreble ? attackRate : releaseRate);
@@ -191,7 +256,7 @@ function updateSmoothedAudio() {
     smoothBand = lerp(smoothBand, raw.band, raw.band > smoothBand ? attackRate : releaseRate);
 
     // Multi-band beat detection (spectral flux)
-    updateMultiBandBeats();
+    updateMultiBandBeats(ms, ticks);
 
     // Always update meter
     ui.audioMeterFill.style.width = (smoothOverall * 100) + '%';
@@ -200,9 +265,11 @@ function updateSmoothedAudio() {
 }
 
 function resetBandDetectors() {
+    previousAudioMs = null;
+    prevFloatFreqData?.fill(0);
     for (let b in bandDetectors) {
         bandDetectors[b].fluxHistory = [];
-        bandDetectors[b].lastBeat = 0;
+        bandDetectors[b].lastBeat = -Infinity;
         bandDetectors[b].intensity = 0;
     }
     beatIntensity = 0;
@@ -247,14 +314,19 @@ function getActiveBandDetector() {
     return bandDetectors.hat;
 }
 
-function updateMultiBandBeats() {
+function updateMultiBandBeats(now = millis(), ticks = 1) {
     if (!audioAnalyser || !floatFreqData) return;
 
     audioAnalyser.getFloatFrequencyData(floatFreqData);
 
     const binCount = floatFreqData.length;
+    // Digital silence is -Infinity. Keep it out of the rolling mean and
+    // variance so the first note after silence does not poison the detector.
+    for (let i = 0; i < binCount; i++) {
+        if (!Number.isFinite(floatFreqData[i]) || floatFreqData[i] < -100) floatFreqData[i] = -100;
+    }
     const nyquist = audioContext.sampleRate / 2;
-    const now = millis();
+
 
     for (let name in bandDetectors) {
         let band = bandDetectors[name];
@@ -286,46 +358,29 @@ function updateMultiBandBeats() {
         }
         if (bandWidth >= 20) flux /= bandWidth;
 
-        band.fluxHistory.push(flux);
-        if (band.fluxHistory.length > FLUX_HISTORY_SIZE) band.fluxHistory.shift();
-
-        // Adaptive threshold: mean + FLUX_SENSITIVITY * stddev
-        // Need at least 20 frames (~333ms) for stable statistics
-        if (band.fluxHistory.length >= 20) {
-            let sum = 0;
-            for (let v of band.fluxHistory) sum += v;
-            let mean = sum / band.fluxHistory.length;
-            let sqSum = 0;
-            for (let v of band.fluxHistory) sqSum += (v - mean) * (v - mean);
-            let stddev = Math.sqrt(sqSum / band.fluxHistory.length);
-            let threshold = mean + FLUX_SENSITIVITY * stddev;
-
-            if (flux > threshold && now - band.lastBeat > band.cooldown) {
-                band.intensity = 1.0;
-                band.lastBeat = now;
-
-                // BPM detection from kick beats
-                if (name === 'kick') {
-                    bpmBeatTimes.push(now);
-                    if (bpmBeatTimes.length > 20) bpmBeatTimes.shift();
-                    if (bpmBeatTimes.length >= 4) {
-                        let intervals = [];
-                        for (let k = 1; k < bpmBeatTimes.length; k++) {
-                            let iv = bpmBeatTimes[k] - bpmBeatTimes[k-1];
-                            if (iv > 300 && iv < 2000) intervals.push(iv);
-                        }
-                        if (intervals.length >= 3) {
-                            let iSum = 0;
-                            for (let iv of intervals) iSum += iv;
-                            bpmValue = 60000 / (iSum / intervals.length);
-                        }
-                    }
-                }
-            } else {
-                band.intensity *= (band.decay ?? beatDecayValue);
-            }
-        } else {
-            band.intensity *= (band.decay ?? beatDecayValue);
+        // Keep ~0.72 s of history and warm up for ~0.33 s on the audio
+        // clock. Counting 43 and 20 display frames changed both at low fps.
+        const history = band.fluxHistory;
+        history.push({ ms: now, flux });
+        const cutoff = now - FLUX_HISTORY_SIZE * (1000 / 60);
+        while (history[0].ms < cutoff) history.shift();
+        const decay = band.hfc ? Math.pow(beatDecayValue, 2.17) : beatDecayValue;
+        band.intensity *= Math.pow(decay, ticks);
+        if (history.length < 6 || now - history[0].ms < 315) continue;
+        let sum = 0;
+        for (const sample of history) sum += sample.flux;
+        const mean = sum / history.length;
+        let sqSum = 0;
+        for (const sample of history) sqSum += (sample.flux - mean) ** 2;
+        const threshold = mean + FLUX_SENSITIVITY * Math.sqrt(sqSum / history.length);
+        const gap = window.HODFlashSafe ? HODFlashSafe.beatGap(band.cooldown) : band.cooldown;
+        if (flux <= threshold || now - band.lastBeat <= gap) continue;
+        band.intensity = 1;
+        band.lastBeat = now;
+        if (name === 'kick') {
+            bpmBeatTimes.push(now);
+            if (bpmBeatTimes.length > 20) bpmBeatTimes.shift();
+            bpmValue = estimateTempo(bpmBeatTimes);
         }
     }
 
@@ -426,16 +481,58 @@ function applyAudioSync() {
     }
 }
 
+// Shared by Hand Sync and Audio Sync. Keep the stored value in effect units,
+// converting exactly once at the UI boundary (some controls are in tenths).
+function driveFxControl(name, cfg, param, base, updateUI) {
+    if (cfg._ctrlFor !== cfg.paramIndex) {
+        cfg._ctrl = findParamControl(name, param);
+        cfg._ctrlFor = cfg.paramIndex;
+    }
+    const ctrl = cfg._ctrl;
+    if (!ctrl || !Number.isFinite(base)) return;
+    const scale = ctrl.scale || 1;
+    const hi = ctrl.max / scale, lo = ctrl.min / scale;
+    const next = Math.max(lo, Math.min(hi, base + (hi - base) * cfg.smoothedValue));
+    param.s(next);
+    // The thumb and editable number belong to the performer. Only the
+    // illuminated part of the track follows the live sound or gesture.
+    if (updateUI && hi > lo) {
+        const pct = (next - lo) * 100 / (hi - lo);
+        document.getElementById(ctrl.sid)?.style.setProperty('--fx-live', pct.toFixed(1) + '%');
+    }
+}
+
+function showFxValue(ctrl, value) {
+    const n = Math.round(value * (ctrl.scale || 1) / (ctrl.step || 1)) * (ctrl.step || 1);
+    document.getElementById(ctrl.sid)?.style.removeProperty('--fx-live');
+    for (const id of [ctrl.sid, ctrl.vid]) {
+        const el = document.getElementById(id);
+        if (el && !(id === ctrl.vid && document.activeElement === el)) el.value = +n.toFixed(5);
+    }
+}
+
+function releaseFxControl(name, cfg) {
+    if (!cfg) return;
+    const param = FX_PARAM_MAP[name]?.[cfg.paramIndex];
+    if (cfg._baseValue != null && param) {
+        param.s(cfg._baseValue);
+        const ctrl = findParamControl(name, param);
+        if (ctrl) showFxValue(ctrl, cfg._baseValue);
+    }
+    cfg._baseValue = null;
+    cfg.smoothedValue = 0;
+}
+
 // ── Per-Effect Audio Sync Engine ──────────────────────────────────────────
 let _fxSyncUIFrame = 0;
 function applyPerEffectAudioSync() {
-    if (!(audioLoaded && (audioPlaying || micActive || videoAudioActive))) return;
+    const playing = audioLoaded && (audioPlaying || micActive || (videoAudioActive && videoPlaying));
     let keys = Object.keys(fxAudioSync);
     if (keys.length === 0) return;
 
     let now = 0;
     if (audioElement && audioElement.readyState > 0) now = audioElement.currentTime;
-    else if (typeof videoEl !== 'undefined' && videoEl) now = videoEl.time();
+    else if (typeof videoEl !== 'undefined' && videoEl) now = seqTime();
 
     let doUI = (++_fxSyncUIFrame % 6 === 0); // throttle UI updates
 
@@ -448,13 +545,8 @@ function applyPerEffectAudioSync() {
         if (!paramMap || !paramMap[cfg.paramIndex]) continue;
         let p = paramMap[cfg.paramIndex];
 
-        if (!cfg.enabled || !activeEffects.has(effectName)) {
-            // Restore baseline when disabled
-            if (cfg._baseValue != null) {
-                p.s(cfg._baseValue);
-                cfg._baseValue = null;
-                cfg.smoothedValue = 0;
-            }
+        if (!playing || !cfg.enabled || p.modulate === false || !activeEffects.has(effectName)) {
+            releaseFxControl(effectName, cfg);
             continue;
         }
 
@@ -467,10 +559,13 @@ function applyPerEffectAudioSync() {
                 }
             }
             if (!inRegion) {
-                if (cfg.smoothedValue > 0.001) cfg.smoothedValue *= 0.9;
+                if (cfg.smoothedValue > 0.001) cfg.smoothedValue *= Math.pow(.9, audioFrameTicks);
                 else cfg.smoothedValue = 0;
                 // Set to baseline when outside region
-                if (cfg._baseValue != null) p.s(cfg._baseValue);
+                if (cfg._baseValue != null) {
+                    p.s(cfg._baseValue);
+                    if (doUI && cfg._ctrl) document.getElementById(cfg._ctrl.sid)?.style.removeProperty('--fx-live');
+                }
                 continue;
             }
         }
@@ -478,7 +573,11 @@ function applyPerEffectAudioSync() {
         // Capture baseline from user's current slider value — audio modulates
         // around what the user actually set, not the factory defaults
         if (cfg._baseValue == null) {
-            cfg._baseValue = p.g();
+            const hand = fxHandsSync[effectName];
+            if (hand?.paramIndex === cfg.paramIndex && hand._baseValue != null) {
+                cfg._baseValue = hand._baseValue;
+                hand._baseValue = null;
+            } else cfg._baseValue = p.g();
         }
 
         // Get band energy
@@ -499,38 +598,9 @@ function applyPerEffectAudioSync() {
         // Smoothing (attack/release)
         let releaseRate = 0.03 + (cfg.release / 100) * 0.47;
         let rate = energy > cfg.smoothedValue ? 0.55 : releaseRate;
-        cfg.smoothedValue += (energy - cfg.smoothedValue) * rate;
+        cfg.smoothedValue += (energy - cfg.smoothedValue) * audioApproach(rate, audioFrameTicks);
 
-        // Find slider min/max from FX_UI_CONFIG
-        let uiCfg = FX_UI_CONFIG[effectName];
-        let minVal = 0, maxVal = 100;
-        let sliderSid = null, valId = null;
-        if (uiCfg) {
-            let pName = p.v.replace(/([A-Z])/g, '-$1').toLowerCase();
-            for (let c = 0; c < uiCfg.controls.length; c++) {
-                let ctrl = uiCfg.controls[c];
-                if (ctrl.type === 'slider' && ctrl.sid && ctrl.sid.includes(pName)) {
-                    minVal = ctrl.min; maxVal = ctrl.max;
-                    sliderSid = ctrl.sid; valId = ctrl.vid;
-                    break;
-                }
-            }
-        }
-
-        // Modulate: lerp from baseline toward max using smoothed energy
-        let baseVal = cfg._baseValue;
-        let modulated = baseVal + (maxVal - baseVal) * cfg.smoothedValue;
-        modulated = Math.max(minVal, Math.min(maxVal, modulated));
-        p.s(modulated);
-
-        // Update the UI slider + number input so user can SEE it moving
-        if (doUI && sliderSid) {
-            let sl = document.getElementById(sliderSid);
-            let inp = document.getElementById(valId);
-            let displayVal = Math.round(modulated);
-            if (sl) sl.value = displayVal;
-            if (inp) inp.value = displayVal;
-        }
+        driveFxControl(effectName, cfg, p, cfg._baseValue, doUI);
     }
 
     // Update energy meters
@@ -876,9 +946,10 @@ function setupAudioUIListeners() {
 let micStream = null;
 let micSource = null;
 let micActive = false;
+let micRequest = null;
 
 function toggleMicrophone() {
-    if (micActive) {
+    if (micActive || micRequest) {
         stopMicrophone();
     } else {
         startMicrophone();
@@ -904,23 +975,38 @@ function _restoreSavedFileAudioGraph() {
     return true;
 }
 
-function startMicrophone() {
-    // Stop video audio if active (mutually exclusive)
-    if (videoAudioActive) stopVideoAudio();
+// Wait for an actual stream before disconnecting the current song or video.
+// A late grant after selecting another source must release its tracks.
+async function startMicrophone() {
+    cancelOrbitSong();
+    if (micActive) return true;
+    if (micRequest) return null;
     initAudioContext();
-    // Save file-based audio graph so we can restore on mic stop
-    window._savedFileAudioSource = audioSource || null;
-    window._savedFileAudioAnalyser = audioAnalyser || null;
-    window._savedFileAudioGainNode = audioGainNode || null;
-    window._savedFileAudioLoaded = audioLoaded;
-    // Disconnect file graph if active
-    if (audioSource) { try { audioSource.disconnect(); } catch(e){} }
-    if (audioAnalyser) { try { audioAnalyser.disconnect(); } catch(e){} }
-    if (audioGainNode) { try { audioGainNode.disconnect(); } catch(e){} }
+    const request = micRequest = {};
+    let stream;
+    try {
+        stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+        if (micRequest !== request) {
+            stream.getTracks().forEach(t => t.stop());
+            return null;
+        }
+        const input = audioContext.createMediaStreamSource(stream);
+        if (videoAudioActive) stopVideoAudio();
+        // Save file-based audio graph so we can restore on mic stop
+        window._savedFileAudioSource = audioSource || null;
+        window._savedFileAudioAnalyser = audioAnalyser || null;
+        window._savedFileAudioGainNode = audioGainNode || null;
+        window._savedFileAudioLoaded = audioLoaded;
+        // Disconnect file graph if active
+        if (audioSource) { try { audioSource.disconnect(); } catch(e){} }
+        if (audioAnalyser) { try { audioAnalyser.disconnect(); } catch(e){} }
+        if (audioGainNode) { try { audioGainNode.disconnect(); } catch(e){} }
 
-    navigator.mediaDevices.getUserMedia({ audio: true }).then(stream => {
         micStream = stream;
-        micSource = audioContext.createMediaStreamSource(stream);
+        micSource = input;
+        for (const track of stream.getAudioTracks()) {
+            track.addEventListener('ended', () => { if (micStream === stream) stopMicrophone(); }, { once: true });
+        }
         audioAnalyser = audioContext.createAnalyser();
         audioAnalyser.fftSize = 4096;
         audioAnalyser.smoothingTimeConstant = 0;
@@ -944,18 +1030,27 @@ function startMicrophone() {
         const meterEl = document.getElementById('audio-meter');
         if (meterEl) meterEl.style.display = '';
         updateButtonStates();
-    }).catch(err => {
-        console.warn('Microphone access denied:', err);
-        // We already disconnected the file graph above — restore it so playback/reactivity survive
-        micActive = false;
-        _restoreSavedFileAudioGraph();
-        const micBtn = document.getElementById('audio-src-mic');
-        if (micBtn) micBtn.classList.remove('active');
+        return true;
+    } catch (err) {
+        if (micRequest !== request) return null;
+        if (stream) stream.getTracks().forEach(t => t.stop());
+        if (micStream && stream === micStream) {
+            micStream = micSource = null;
+            micActive = false;
+            _restoreSavedFileAudioGraph();
+        }
+        console.warn('Microphone unavailable:', err.name);
+        document.getElementById('audio-src-mic')?.classList.remove('active');
         updateButtonStates();
-    });
+        return false;
+    } finally {
+        if (micRequest === request) micRequest = null;
+    }
 }
 
 function stopMicrophone() {
+    micRequest = null;
+    if (!micActive && !micStream) return;
     if (micStream) {
         micStream.getTracks().forEach(t => t.stop());
         micStream = null;
@@ -994,6 +1089,28 @@ function stopMicrophone() {
 // ═══ VIDEO AUDIO INPUT ═══
 let videoAudioActive = false;
 let _videoAudioSource = null; // MediaElementAudioSourceNode — can only be created once per element
+// Each clip of a sequence keeps its own source node, since an element can have only one.
+const _videoAudioSources = new WeakMap();
+function _videoSourceFor(el) {
+    let node = _videoAudioSources.get(el);
+    if (!node) { node = audioContext.createMediaElementSource(el); _videoAudioSources.set(el, node); }
+    return node;
+}
+
+// A cut moved playback to another clip: carry the video's sound across.
+function moveVideoAudio(fromEl, toEl) {
+    if (!videoAudioActive || !audioAnalyser || fromEl === toEl) return;
+    try {
+        const next = _videoSourceFor(toEl);
+        if (_videoAudioSource) { try { _videoAudioSource.disconnect(); } catch (e) {} }
+        fromEl.muted = true; fromEl.volume = 0;
+        next.connect(audioAnalyser);
+        toEl.volume = 1; toEl.muted = false;
+        _videoAudioSource = next;
+    } catch (e) {
+        console.warn('[Audio] Could not move video sound to the next clip:', e);
+    }
+}
 
 function toggleVideoAudio() {
     if (videoAudioActive) {
@@ -1004,6 +1121,7 @@ function toggleVideoAudio() {
 }
 
 async function startVideoAudio() {
+    cancelOrbitSong();
     if (!videoEl || !videoEl.elt) {
         console.warn('[Audio] No video loaded — cannot use video audio');
         return;
@@ -1015,7 +1133,7 @@ async function startVideoAudio() {
     }
 
     // Stop mic if active
-    if (micActive) stopMicrophone();
+    if (micActive || micRequest) stopMicrophone();
 
     // Save file-based audio graph so we can restore later
     window._savedFileAudioSource = audioSource || null;
@@ -1028,9 +1146,9 @@ async function startVideoAudio() {
     if (audioGainNode) { try { audioGainNode.disconnect(); } catch(e){} }
 
     // createMediaElementSource can only be called once per element
-    if (!_videoAudioSource) {
+    if (!_videoAudioSource || _videoAudioSources.get(videoEl.elt) !== _videoAudioSource) {
         try {
-            _videoAudioSource = audioContext.createMediaElementSource(videoEl.elt);
+            _videoAudioSource = _videoSourceFor(videoEl.elt);
         } catch(e) {
             console.warn('[Audio] Could not create source from video element:', e);
             // We already disconnected the file graph above — restore it before bailing out

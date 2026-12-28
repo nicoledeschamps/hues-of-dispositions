@@ -87,6 +87,7 @@ function _fxActive(name) {
 }
 
 function applyActiveEffects() {
+    if (globalThis.HODLooks?.active) { HODLooks.draw(); return; }
     if (typeof HODPatch !== 'undefined' && HODPatch.isActive()) { HODPatch.render(); return; }
     if (!masterFxEnabled || activeEffects.size === 0) return;
     // Adaptive quality: skip all CPU effects on mobile when performance is low
@@ -100,12 +101,39 @@ function applyActiveEffects() {
         typeof SHADER_EFFECT_REGISTRY !== 'undefined') {
         _cpuOnlyEffects = new Set();
         for (const name of activeEffects) {
-            if (!SHADER_EFFECT_REGISTRY[name]) _cpuOnlyEffects.add(name);
+            if (!SHADER_EFFECT_REGISTRY[name] || (typeof gpuSkips === 'function' && gpuSkips(name))) _cpuOnlyEffects.add(name);
         }
         if (_cpuOnlyEffects.size === 0) { _cpuOnlyEffects = null; return; }
     }
 
     try {
+        withVisibleFxBounds(drawCpuLayer);
+    } finally {
+        _cpuOnlyEffects = null;
+    }
+}
+
+// A zoomed video extends past the frame. CPU filters use these bounds as
+// typed-array indexes, so give them only the part backed by real pixels.
+// Restore the original projection for shaders, tracking and recording.
+function withVisibleFxBounds(drawLayer) {
+    if (videoX >= 0 && videoY >= 0 && videoX + videoW <= width && videoY + videoH <= height) {
+        drawLayer();
+        return;
+    }
+    const x = videoX, y = videoY, w = videoW, h = videoH;
+    try {
+        videoX = Math.max(0, x);
+        videoY = Math.max(0, y);
+        videoW = Math.min(width, x + w) - videoX;
+        videoH = Math.min(height, y + h) - videoY;
+        if (videoW >= 1 && videoH >= 1) drawLayer();
+    } finally {
+        videoX = x; videoY = y; videoW = w; videoH = h;
+    }
+}
+
+function drawCpuLayer() {
     let hasPixel = EFFECT_TYPES.pixel.some(e => _fxActive(e));
     let hasHybrid = EFFECT_TYPES.hybrid.some(e => _fxActive(e));
 
@@ -185,139 +213,128 @@ function applyActiveEffects() {
     if (_fxActive('slidestretch')) applySlideStretch();
     if (_fxActive('cornerpin')) applyCornerPin();
     if (_fxActive('particlesphere')) applyParticleSphere();
-
-    } finally {
-    _cpuOnlyEffects = null;
-    }
 }
 
-// Apply a single named effect (used by split view dual FX)
+// Timeline and Patch can interleave CPU and shader effects. Hybrid effects
+// read pixels then draw on the canvas. A later updatePixels would erase them.
 function applySingleEffect(name) {
-    if (!name || !EFFECT_FN_MAP[name]) return;
-    let isPixel = EFFECT_TYPES.pixel.includes(name);
-    let isHybrid = EFFECT_TYPES.hybrid.includes(name);
-    if (isPixel) {
-        loadPixels();
-        EFFECT_FN_MAP[name]();
-        updatePixels();
-    } else if (isHybrid) {
-        loadPixels();
-        EFFECT_FN_MAP[name]();
-        // No updatePixels — hybrid effects draw shapes directly
-    } else {
-        // Draw-only effects
-        EFFECT_FN_MAP[name]();
-    }
+    const fn = EFFECT_FN_MAP[name];
+    if (typeof fn !== 'function') return;
+    const pixel = EFFECT_TYPES.pixel.includes(name);
+    if (pixel || EFFECT_TYPES.hybrid.includes(name)) loadPixels();
+    withVisibleFxBounds(fn);
+    if (pixel) updatePixels();
 }
 
 // ---------------------------------------------------------------------------
 // Effect functions (30 total)
 // ---------------------------------------------------------------------------
 
+// The palette Dither uses: the chosen one, evenly thinned to the Colors setting (a palette never gains colours).
+function ditherPaletteColors() {
+    const pal = PALETTES[ditherPalette] || PALETTES.bw;
+    const count = Math.max(2, Math.min(pal.length, Math.round(ditherColorCount)));
+    if (count >= pal.length) return pal;
+    const out = [];
+    for (let i = 0; i < count; i++) out.push(pal[Math.floor(i * pal.length / count)]);
+    return out;
+}
+
+// Redmean perceptual colour distance (much better than raw Euclidean): index of the nearest palette colour.
+function ditherNearest(pal, r, g, b) {
+    let minD = Infinity, best = 0;
+    for (let i = 0; i < pal.length; i++) {
+        const c = pal[i], dr = r - c[0], dg = g - c[1], db = b - c[2], rMean = (r + c[0]) / 2;
+        const dist = (2 + rMean / 256) * dr * dr + 4 * dg * dg + (2 + (255 - rMean) / 256) * db * db;
+        if (dist < minD) { minD = dist; best = i; }
+    }
+    return best;
+}
+
+// Nearest palette colour for every colour, worked out once per palette (64 steps a channel), so FLOYD
+// looks a colour up instead of measuring it against the palette for every pixel.
+let _ditherLut = { key: '', lut: null };
+function ditherLut(pal) {
+    const key = JSON.stringify(pal);
+    if (_ditherLut.key === key) return _ditherLut.lut;
+    const lut = new Uint8Array(64 * 64 * 64);
+    for (let r = 0; r < 64; r++) for (let g = 0; g < 64; g++) for (let b = 0; b < 64; b++)
+        lut[(r << 12) | (g << 6) | b] = ditherNearest(pal, r * 4 + 2, g * 4 + 2, b * 4 + 2);
+    _ditherLut = { key, lut };
+    return lut;
+}
+
+const DITHER_BAYER = {
+    2: [0,2,3,1],
+    4: [0,8,2,10,12,4,14,6,3,11,1,9,15,7,13,5],
+    8: [0,32,8,40,2,34,10,42,48,16,56,24,50,18,58,26,12,44,4,36,14,46,6,38,60,28,52,20,62,30,54,22,
+        3,35,11,43,1,33,9,41,51,19,59,27,49,17,57,25,15,47,7,39,13,45,5,37,63,31,55,23,61,29,53,21],
+};
+
+// Dither. The ordered styles normally run on the GPU (hod-shader-fx.js FRAG_DITHER); this is their stand-in
+// without WebGL 2, and FLOYD's only version. Both work block by block: Pixelation makes real blocks.
 function applyDithering() {
-    const bayer2 = [[0,2],[3,1]];
-    const bayer4 = [[0,8,2,10],[12,4,14,6],[3,11,1,9],[15,7,13,5]];
-    const bayer8 = [
-        [0,32,8,40,2,34,10,42],[48,16,56,24,50,18,58,26],
-        [12,44,4,36,14,46,6,38],[60,28,52,20,62,30,54,22],
-        [3,35,11,43,1,33,9,41],[51,19,59,27,49,17,57,25],
-        [15,47,7,39,13,45,5,37],[63,31,55,23,61,29,53,21]
-    ];
-    let d = pixelDensity();
-    let totalW = width * d;
-    let sx = Math.floor(videoX * d);
-    let ex = Math.floor((videoX + videoW) * d);
-    let sy = Math.floor(videoY * d);
-    let ey = Math.floor((videoY + videoH) * d);
-    let strength = ditherStrength / 100;
-    let pxScale = Math.max(1, Math.round(ditherPixelation));
+    const d = pixelDensity(), totalW = width * d;
+    const sx = Math.floor(videoX * d), ex = Math.floor((videoX + videoW) * d);
+    const sy = Math.floor(videoY * d), ey = Math.floor((videoY + videoH) * d);
+    const regionW = ex - sx, regionH = ey - sy;
+    if (regionW <= 0 || regionH <= 0) return;
+    const strength = ditherStrength / 100, keep = 1 - strength;
+    const px = Math.max(1, Math.round(ditherPixelation));   // canvas pixels, as it always was: 1 = every pixel on any screen
+    const gw = Math.ceil(regionW / px), gh = Math.ceil(regionH / px), half = Math.floor(px / 2);
+    const pal = ditherPaletteColors();
+    const pix = pixels;   // p5's global pixels is slow to reach: read it once
+    const pr = new Uint8Array(pal.length), pg = new Uint8Array(pal.length), pb = new Uint8Array(pal.length);
+    pal.forEach((c, k) => { pr[k] = c[0]; pg[k] = c[1]; pb[k] = c[2]; });
+    const pick = new Uint8Array(gw * gh);   // palette colour chosen for each block
 
-    // Get palette colors
-    let pal = PALETTES[ditherPalette] || PALETTES.bw;
-    // Limit to ditherColorCount
-    let colorCount = Math.max(2, Math.min(pal.length, ditherColorCount));
-    if (colorCount < pal.length) {
-        // Evenly sample from palette
-        let sampled = [];
-        for (let i = 0; i < colorCount; i++) sampled.push(pal[Math.floor(i * pal.length / colorCount)]);
-        pal = sampled;
-    }
-
-    // Redmean perceptual color distance (much better than raw Euclidean)
-    function nearestPalColor(r, g, b) {
-        let minD = Infinity, best = pal[0];
-        for (let c of pal) {
-            let dr = r-c[0], dg = g-c[1], db = b-c[2];
-            let rMean = (r + c[0]) / 2;
-            let dist = (2 + rMean/256) * dr*dr + 4 * dg*dg + (2 + (255-rMean)/256) * db*db;
-            if (dist < minD) { minD = dist; best = c; }
-        }
-        return best;
-    }
-
-    let algo = ditherAlgorithm;
-
-    if (algo === 'floyd') {
-        // Floyd-Steinberg error diffusion
-        let regionW = ex - sx, regionH = ey - sy;
-        let sz = regionW * regionH;
-        let rCh = getScratchFloat(sz);
-        let gCh = getScratchFloat2(sz);
-        let bCh = getScratchFloat3(sz);
-        for (let ry = 0; ry < regionH; ry += pxScale) {
-            for (let rx = 0; rx < regionW; rx += pxScale) {
-                let idx = ((sx+rx) + (sy+ry) * totalW) * 4;
-                let i = rx + ry * regionW;
-                rCh[i] = pixels[idx]; gCh[i] = pixels[idx+1]; bCh[i] = pixels[idx+2];
+    if (ditherAlgorithm === 'floyd') {
+        // Floyd-Steinberg: right 7/16, below-left 3/16, below 5/16, below-right 1/16. Two rows of error.
+        const lut = ditherLut(pal);
+        const col = new Int32Array(gw);   // where each block's colour is read, worked out once per frame
+        for (let gx = 0; gx < gw; gx++) col[gx] = (sx + Math.min(gx * px + half, regionW - 1)) * 4;
+        let cur = new Float32Array((gw + 2) * 3), next = new Float32Array((gw + 2) * 3);
+        const q = (v) => (v <= 0 ? 0 : v >= 255 ? 63 : (v >> 2));   // a channel as one of 64 steps
+        for (let gy = 0; gy < gh; gy++) {
+            const rowAt = (sy + Math.min(gy * px + half, regionH - 1)) * totalW * 4, out = gy * gw;
+            let carryR = 0, carryG = 0, carryB = 0;            // the 7/16 going right, kept in hand
+            next[0] = next[1] = next[2] = next[3] = next[4] = next[5] = 0;   // the rest of the row is set before it is added to
+            for (let gx = 0, e = 3; gx < gw; gx++, e += 3) {
+                const i = rowAt + col[gx];
+                const r = pix[i] + cur[e] + carryR, g = pix[i + 1] + cur[e + 1] + carryG, b = pix[i + 2] + cur[e + 2] + carryB;
+                const k = lut[(q(r) << 12) | (q(g) << 6) | q(b)];
+                pick[out + gx] = k;
+                const er = r - pr[k], eg = g - pg[k], eb = b - pb[k];
+                carryR = er * 0.4375; carryG = eg * 0.4375; carryB = eb * 0.4375;
+                next[e - 3] += er * 0.1875; next[e - 2] += eg * 0.1875; next[e - 1] += eb * 0.1875;
+                next[e] += er * 0.3125; next[e + 1] += eg * 0.3125; next[e + 2] += eb * 0.3125;
+                next[e + 3] = er * 0.0625; next[e + 4] = eg * 0.0625; next[e + 5] = eb * 0.0625;
             }
-        }
-        for (let ry = 0; ry < regionH; ry += pxScale) {
-            for (let rx = 0; rx < regionW; rx += pxScale) {
-                let i = rx + ry * regionW;
-                let nc = nearestPalColor(rCh[i], gCh[i], bCh[i]);
-                let er = rCh[i]-nc[0], eg = gCh[i]-nc[1], eb = bCh[i]-nc[2];
-                rCh[i]=nc[0]; gCh[i]=nc[1]; bCh[i]=nc[2];
-                // Distribute error: right 7/16, below-left 3/16, below 5/16, below-right 1/16
-                if (rx+pxScale<regionW) { let j=i+pxScale; rCh[j]+=er*7/16; gCh[j]+=eg*7/16; bCh[j]+=eb*7/16; }
-                if (ry+pxScale<regionH) {
-                    if (rx-pxScale>=0) { let j=i+regionW*pxScale-pxScale; rCh[j]+=er*3/16; gCh[j]+=eg*3/16; bCh[j]+=eb*3/16; }
-                    { let j=i+regionW*pxScale; rCh[j]+=er*5/16; gCh[j]+=eg*5/16; bCh[j]+=eb*5/16; }
-                    if (rx+pxScale<regionW) { let j=i+regionW*pxScale+pxScale; rCh[j]+=er/16; gCh[j]+=eg/16; bCh[j]+=eb/16; }
-                }
-            }
-        }
-        for (let ry = 0; ry < regionH; ry++) {
-            for (let rx = 0; rx < regionW; rx++) {
-                let idx = ((sx+rx) + (sy+ry) * totalW) * 4;
-                let si = (rx - rx%pxScale) + (ry - ry%pxScale) * regionW;
-                let or = pixels[idx], og = pixels[idx+1], ob = pixels[idx+2];
-                pixels[idx]   = Math.round(or*(1-strength) + Math.max(0,Math.min(255,rCh[si]))*strength);
-                pixels[idx+1] = Math.round(og*(1-strength) + Math.max(0,Math.min(255,gCh[si]))*strength);
-                pixels[idx+2] = Math.round(ob*(1-strength) + Math.max(0,Math.min(255,bCh[si]))*strength);
-            }
+            const t = cur; cur = next; next = t;
         }
     } else {
-        // Bayer ordered dithering (bayer2, bayer4, bayer8)
-        let matrix, mSize;
-        if (algo === 'bayer2') { matrix = bayer2; mSize = 2; }
-        else if (algo === 'bayer8') { matrix = bayer8; mSize = 8; }
-        else { matrix = bayer4; mSize = 4; } // bayer4 default + 'ordered'
-        let mMax = mSize * mSize;
-        for (let y = sy; y < ey; y++) {
-            for (let x = sx; x < ex; x++) {
-                let idx = (x + y * totalW) * 4;
-                let bx = Math.floor((x-sx)/pxScale) % mSize;
-                let by = Math.floor((y-sy)/pxScale) % mSize;
-                let threshold = (matrix[by][bx] / mMax) * 255;
-                let or = pixels[idx], og = pixels[idx+1], ob = pixels[idx+2];
-                let nc = nearestPalColor(
-                    or + (threshold - 128) * 0.5,
-                    og + (threshold - 128) * 0.5,
-                    ob + (threshold - 128) * 0.5
-                );
-                pixels[idx]   = Math.round(or*(1-strength) + nc[0]*strength);
-                pixels[idx+1] = Math.round(og*(1-strength) + nc[1]*strength);
-                pixels[idx+2] = Math.round(ob*(1-strength) + nc[2]*strength);
+        const n = ditherAlgorithm === 'bayer2' ? 2 : ditherAlgorithm === 'bayer8' ? 8 : 4; // 'ordered' = 4x4
+        const m = DITHER_BAYER[n], mMax = n * n;
+        for (let gy = 0; gy < gh; gy++) {
+            const y = sy + Math.min(gy * px + half, regionH - 1);
+            for (let gx = 0; gx < gw; gx++) {
+                const i = (sx + Math.min(gx * px + half, regionW - 1) + y * totalW) * 4;
+                const off = (m[(gy % n) * n + (gx % n)] / mMax * 255 - 128) * 0.5;
+                pick[gx + gy * gw] = ditherNearest(pal, pix[i] + off, pix[i + 1] + off, pix[i + 2] + off);
+            }
+        }
+    }
+
+    for (let ry = 0; ry < regionH; ry++) {
+        const row = Math.floor(ry / px) * gw;
+        let i = (sx + (sy + ry) * totalW) * 4;
+        for (let rx = 0; rx < regionW; rx++, i += 4) {
+            const k = pick[row + ((rx / px) | 0)];
+            if (strength >= 1) { pix[i] = pr[k]; pix[i + 1] = pg[k]; pix[i + 2] = pb[k]; }
+            else {
+                pix[i] = pix[i] * keep + pr[k] * strength;   // Uint8ClampedArray rounds to nearest and clamps
+                pix[i + 1] = pix[i + 1] * keep + pg[k] * strength;
+                pix[i + 2] = pix[i + 2] * keep + pb[k] * strength;
             }
         }
     }
@@ -403,151 +420,154 @@ function applyHalftone() {
     pop();
 }
 
+// Pixel sort: runs of pixels whose brightness is between Low and High (more than 3 long) are sorted dark to light,
+// along every other row (or column). Each pixel is one number: brightness * 2^21 + its place in the run, so a plain
+// numeric sort gives exactly the old order (ties keep their order) without making an object per pixel.
+const PXSORT_PLACE = 2097152;   // 2^21, more than any run
+let _pxsortBuf = { keys: new Float64Array(0), cols: new Uint32Array(0) };
 function applyPixelSort() {
-    let d = pixelDensity();
-    let totalW = width * d;
-    let sX = Math.floor(videoX * d);
-    let eX = Math.floor((videoX + videoW) * d);
-    let sY = Math.floor(videoY * d);
-    let eY = Math.floor((videoY + videoH) * d);
+    const pix = pixels, d = pixelDensity(), totalW = width * d;
+    const sX = Math.floor(videoX * d), eX = Math.floor((videoX + videoW) * d);
+    const sY = Math.floor(videoY * d), eY = Math.floor((videoY + videoH) * d);
     let lo = pxsortLo, hi = pxsortHi;
-    if (lo >= hi) { let tmp = lo; lo = hi; hi = tmp; }
+    if (lo >= hi) { const t = lo; lo = hi; hi = t; }
+    const vertical = pxsortDir === 'vertical';
+    const lines = vertical ? eX - sX : eY - sY, len = vertical ? eY - sY : eX - sX;
+    if (lines <= 0 || len <= 0) return;
+    const stride = vertical ? totalW * 4 : 4;
+    if (_pxsortBuf.keys.length < len) _pxsortBuf = { keys: new Float64Array(len), cols: new Uint32Array(len) };
+    const keys = _pxsortBuf.keys, cols = _pxsortBuf.cols;
 
-    if (pxsortDir === 'vertical') {
-        for (let x = sX; x < eX; x += 2) {
-            let run = [], positions = [];
-            for (let y = sY; y <= eY; y++) {
-                let idx = (x + y * totalW) * 4;
-                let bri = 0.299 * pixels[idx] + 0.587 * pixels[idx+1] + 0.114 * pixels[idx+2];
-                if (bri > lo && bri < hi && y < eY) {
-                    run.push({ r: pixels[idx], g: pixels[idx+1], b: pixels[idx+2], bri });
-                    positions.push(y);
-                } else {
-                    if (run.length > 3) {
-                        run.sort((a, b) => a.bri - b.bri);
-                        for (let i = 0; i < run.length; i++) {
-                            let idx2 = (x + positions[i] * totalW) * 4;
-                            pixels[idx2] = run[i].r;
-                            pixels[idx2+1] = run[i].g;
-                            pixels[idx2+2] = run[i].b;
-                        }
-                    }
-                    run = [];
-                    positions = [];
-                }
-            }
+    const sortRun = (base, start, n) => {
+        for (let j = 0, i = base + start * stride; j < n; j++, i += stride) {
+            const r = pix[i], g = pix[i + 1], b = pix[i + 2];
+            keys[j] = (299 * r + 587 * g + 114 * b) * PXSORT_PLACE + j;
+            cols[j] = r | (g << 8) | (b << 16);
         }
-    } else {
-        for (let y = sY; y < eY; y += 2) {
-            let run = [], positions = [];
-            for (let x = sX; x <= eX; x++) {
-                let idx = (x + y * totalW) * 4;
-                let bri = 0.299 * pixels[idx] + 0.587 * pixels[idx+1] + 0.114 * pixels[idx+2];
-                if (bri > lo && bri < hi && x < eX) {
-                    run.push({ r: pixels[idx], g: pixels[idx+1], b: pixels[idx+2], bri });
-                    positions.push(x);
-                } else {
-                    if (run.length > 3) {
-                        run.sort((a, b) => a.bri - b.bri);
-                        for (let i = 0; i < run.length; i++) {
-                            let idx2 = (positions[i] + y * totalW) * 4;
-                            pixels[idx2] = run[i].r;
-                            pixels[idx2+1] = run[i].g;
-                            pixels[idx2+2] = run[i].b;
-                        }
-                    }
-                    run = [];
-                    positions = [];
-                }
-            }
+        const sorted = keys.subarray(0, n).sort();
+        for (let j = 0, i = base + start * stride; j < n; j++, i += stride) {
+            const c = cols[sorted[j] % PXSORT_PLACE];
+            pix[i] = c & 255; pix[i + 1] = (c >> 8) & 255; pix[i + 2] = (c >> 16) & 255;
+        }
+    };
+
+    for (let l = 0; l < lines; l += 2) {
+        const base = vertical ? (sX + l + sY * totalW) * 4 : (sX + (sY + l) * totalW) * 4;
+        let start = -1;
+        for (let k = 0, i = base; k <= len; k++, i += stride) {
+            let inside = false;
+            if (k < len) { const bri = 0.299 * pix[i] + 0.587 * pix[i + 1] + 0.114 * pix[i + 2]; inside = bri > lo && bri < hi; }
+            if (inside) { if (start < 0) start = k; }
+            else if (start >= 0) { if (k - start > 3) sortRun(base, start, k - start); start = -1; }
         }
     }
 }
 
-// ASCII effect: cached offscreen rendering — only re-renders every 3 frames
+// ASCII. The graphics-card version (hod-shader-fx.js) is the one normally used; this one runs when the
+// card can't. Both share asciiRamp(): each character set sorted from least to most ink, measured by drawing
+// the characters, so dark areas always get sparse characters and bright areas dense ones whatever the set.
+const ASCII_FONT = '"Commit Mono", "SF Mono", Menlo, Consolas, monospace';
+const ASCII_EDGE_CHARS = '-/|\\'; // outline characters by edge direction: flat, rising, upright, falling
+const ASCII_GLYPH_PX = 46; // characters are measured and drawn at the same size, so the sort order matches what is shown
+const _asciiRampCache = new Map();
+function asciiRamp(charset) {
+    const key = charset + '|' + (document.fonts && document.fonts.check('16px "Commit Mono"') ? 'cm' : 'fb');
+    if (_asciiRampCache.has(key)) return _asciiRampCache.get(key);
+    const chars = [...new Set(Array.from(charset))];
+    const c = document.createElement('canvas'); c.width = 32; c.height = 48;
+    const g = c.getContext('2d', { willReadFrequently: true });
+    const inkOf = (ch) => {
+        g.clearRect(0, 0, 32, 48); g.fillStyle = '#fff'; g.font = 'bold ' + ASCII_GLYPH_PX + 'px ' + ASCII_FONT;
+        g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText(ch, 16, 26);
+        const d = g.getImageData(0, 0, 32, 48).data; let sum = 0;
+        for (let i = 3; i < d.length; i += 4) sum += d[i];
+        return sum;
+    };
+    const ramp = chars.map(ch => ({ ch, ink: ch.trim() === '' || ch === '⠀' ? 0 : inkOf(ch) }))
+        .sort((a, b) => a.ink - b.ink).map(x => x.ch);
+    if (ramp[0] !== ' ' && ramp[0] !== '⠀') ramp.unshift(' '); // darkest areas stay empty
+    const result = ramp.join('');
+    _asciiRampCache.set(key, result);
+    return result;
+}
+// Edges setting (1..100) -> how strong a Sobel edge between cells must be to become an outline character.
+// A clean black/white edge measures 4; at the default 40 the limit is about 1 (a clear edge of ~25%).
+function asciiEdgeLimit(edges) { return 0.15 + (1 - edges / 100) * 1.5; }
+// Gradient direction (degrees 0..180, y pointing down) -> outline character slot in ASCII_EDGE_CHARS.
+// The outline runs across the gradient: a left-right change is an upright edge '|', an up-down change
+// a flat edge '-', a change towards bottom-right (45) a rising edge '/', towards bottom-left (135) '\'.
+function asciiEdgeSlot(a) { return a < 22.5 || a >= 157.5 ? 2 : a < 67.5 ? 1 : a < 112.5 ? 0 : 3; }
+// Tone of one cell after the Contrast setting, 0..1.
+function asciiTone(bri255) {
+    const t = ((bri255 / 255) - 0.5) * (asciiContrast / 100) + 0.5;
+    return Math.max(0, Math.min(1, asciiInvert ? 1 - t : t));
+}
+
 let _asciiCache = null;
-let _asciiCacheFrame = -1;
-let _asciiCacheKey = '';
 
 function applyASCII() {
-    let chars = ASCII_CHARSETS[asciiCharSet] || ASCII_CHARSETS.classic;
-    if (asciiInvert) chars = chars.split('').reverse().join('');
+    const chars = asciiRamp(ASCII_CHARSETS[asciiCharSet] || ASCII_CHARSETS.classic);
 
-    // Cache key: invalidate when settings change
-    let cacheKey = asciiCharSet + '|' + asciiInvert + '|' + asciiColorMode + '|' + asciiCellSize + '|' + Math.round(videoW);
-
-    // Reuse cached render for 3 frames
-    if (_asciiCache && frameCount - _asciiCacheFrame < 3 && _asciiCacheKey === cacheKey) {
-        let ctx = drawingContext;
-        ctx.drawImage(_asciiCache, videoX, videoY, videoW, videoH);
-        return;
-    }
-
-    // Sample from video via small offscreen canvas (NOT loadPixels)
-    let cellSz = asciiCellSize;
-    let cols = Math.min(Math.floor(videoW / cellSz), 200);
-    let rows = Math.min(Math.floor(videoH / cellSz), 120);
+    // Read the current composition, including upstream effects in Patch,
+    // the camera mirror and crop. An unchanged raw clip can have a new look.
+    let cellW = asciiCellSize, cellH = Math.round(asciiCellSize * 1.5);
+    let cols = Math.min(Math.floor(videoW / cellW), 240);
+    let rows = Math.min(Math.floor(videoH / cellH), 160);
     if (cols < 2 || rows < 2) return;
 
-    // Downsample video to grid resolution
     if (!_asciiCache) _asciiCache = document.createElement('canvas');
     if (!_asciiCache._grid) _asciiCache._grid = document.createElement('canvas');
-
     let grid = _asciiCache._grid;
-    if (grid.width !== cols || grid.height !== rows) {
-        grid.width = cols; grid.height = rows;
-    }
+    if (grid.width !== cols || grid.height !== rows) { grid.width = cols; grid.height = rows; }
     let gctx = grid.getContext('2d', { willReadFrequently: true });
-    gctx.drawImage(videoEl.elt || videoEl, 0, 0, videoEl.width || videoW, videoEl.height || videoH, 0, 0, cols, rows);
+    const density = pixelDensity();
+    gctx.clearRect(0, 0, cols, rows);
+    gctx.drawImage(p5Canvas, videoX * density, videoY * density, videoW * density, videoH * density, 0, 0, cols, rows);
     let sData = gctx.getImageData(0, 0, cols, rows).data;
 
-    // Render ASCII to offscreen cache canvas
-    _asciiCache.width = Math.round(videoW);
-    _asciiCache.height = Math.round(videoH);
+    const stepX = videoW / cols, stepY = videoH / rows;
+    if (_asciiCache.width !== Math.round(videoW)) _asciiCache.width = Math.round(videoW);
+    if (_asciiCache.height !== Math.round(videoH)) _asciiCache.height = Math.round(videoH);
     let actx = _asciiCache.getContext('2d');
     actx.fillStyle = '#000';
     actx.fillRect(0, 0, _asciiCache.width, _asciiCache.height);
+    actx.font = 'bold ' + Math.min(stepX / 0.6, stepY) + 'px ' + ASCII_FONT;
+    actx.textAlign = 'center';
+    actx.textBaseline = 'middle';
 
-    let fontSize = cellSz * 1.2;
-    actx.font = fontSize + 'px Courier New';
-    actx.textAlign = 'left';
-    actx.textBaseline = 'top';
+    const lum = new Float32Array(cols * rows);
+    for (let i = 0; i < cols * rows; i++) lum[i] = 0.299 * sData[i * 4] + 0.587 * sData[i * 4 + 1] + 0.114 * sData[i * 4 + 2];
+    const edgeLimit = asciiEdges > 0 ? asciiEdgeLimit(asciiEdges) : Infinity;
+    const L = (c, r) => lum[Math.max(0, Math.min(rows - 1, r)) * cols + Math.max(0, Math.min(cols - 1, c))] / 255;
 
     let lastFill = '';
     for (let r = 0; r < rows; r++) {
         for (let c = 0; c < cols; c++) {
             let si = (r * cols + c) * 4;
             let pr = sData[si], pg = sData[si + 1], pb = sData[si + 2];
-            let bri = 0.299 * pr + 0.587 * pg + 0.114 * pb;
-            let ci = Math.floor(bri / 255 * (chars.length - 0.01));
-            ci = Math.max(0, Math.min(ci, chars.length - 1));
-            let ch = chars[ci];
-
-            let fill;
-            if (asciiColorMode === 'color') {
-                fill = 'rgb(' + pr + ',' + pg + ',' + pb + ')';
-            } else if (asciiColorMode === 'green') {
-                let v = Math.round(bri);
-                fill = 'rgb(0,' + v + ',0)';
-            } else if (asciiColorMode === 'amber') {
-                let v = Math.round(bri);
-                fill = 'rgb(' + v + ',' + Math.round(v * 0.75) + ',0)';
-            } else if (asciiColorMode === 'cyan') {
-                let v = Math.round(bri);
-                fill = 'rgb(0,' + v + ',' + v + ')';
-            } else {
-                let v = Math.round(bri);
-                fill = 'rgb(' + v + ',' + v + ',' + v + ')';
+            let tone = asciiTone(asciiColorMode === 'color' ? Math.max(pr, pg, pb) : lum[r * cols + c]);
+            let ch = chars[Math.min(chars.length - 1, Math.floor(tone * chars.length))];
+            if (edgeLimit !== Infinity) {
+                const gx = (L(c+1,r-1) + 2*L(c+1,r) + L(c+1,r+1)) - (L(c-1,r-1) + 2*L(c-1,r) + L(c-1,r+1));
+                const gy = (L(c-1,r+1) + 2*L(c,r+1) + L(c+1,r+1)) - (L(c-1,r-1) + 2*L(c,r-1) + L(c+1,r-1));
+                if (Math.hypot(gx, gy) > edgeLimit) {
+                    const a = (Math.atan2(gy, gx) * 180 / Math.PI + 180) % 180; // gradient direction
+                    ch = ASCII_EDGE_CHARS[asciiEdgeSlot(a)];
+                    tone = Math.max(tone, 0.75);
+                }
             }
+            if (ch === ' ' || ch === '⠀') continue;
+            let v = Math.round(tone * 255), fill;
+            if (asciiColorMode === 'color') fill = 'rgb(' + pr + ',' + pg + ',' + pb + ')';
+            else if (asciiColorMode === 'green') fill = 'rgb(0,' + v + ',0)';
+            else if (asciiColorMode === 'amber') fill = 'rgb(' + v + ',' + Math.round(v * 0.75) + ',0)';
+            else if (asciiColorMode === 'cyan') fill = 'rgb(0,' + v + ',' + v + ')';
+            else fill = 'rgb(' + v + ',' + v + ',' + v + ')';
             if (fill !== lastFill) { actx.fillStyle = fill; lastFill = fill; }
-            actx.fillText(ch, c * cellSz, r * cellSz);
+            actx.fillText(ch, (c + 0.5) * stepX, (r + 0.5) * stepY);
         }
     }
 
-    _asciiCacheFrame = frameCount;
-    _asciiCacheKey = cacheKey;
-
-    // Draw cached result to main canvas
     let ctx = drawingContext;
     ctx.save();
     ctx.fillStyle = '#000';
@@ -615,81 +635,84 @@ function applyChromatic() {
     }
 }
 
+// Atkinson with Pixel size above 1: the same diffusion on a grid of blocks (each read at its middle), then every
+// block filled with its colour. 4x fewer steps at size 2, 9x at 3: chunky like an early Mac screen, and quick.
+function atkinsonBlocks(pix, totalW, sx, sy, W, H, px, T, div, strength, color) {
+    const gw = Math.ceil(W / px), gh = Math.ceil(H / px), ch = color ? 3 : 1, half = Math.floor(px / 2);
+    const out = new Uint8Array(gw * gh * ch);
+    let r0 = new Float64Array((gw + 4) * ch), r1 = new Float64Array((gw + 4) * ch), r2 = new Float64Array((gw + 4) * ch);
+    for (let gy = 0; gy < gh; gy++) {
+        const row = (sy + Math.min(gy * px + half, H - 1)) * totalW;
+        for (let gx = 0; gx < gw; gx++) {
+            const i = (sx + Math.min(gx * px + half, W - 1) + row) * 4;
+            for (let c = 0; c < ch; c++) {
+                const k = (gx + 1) * ch + c;
+                const src = color ? pix[i + c] : 0.299 * pix[i] + 0.587 * pix[i + 1] + 0.114 * pix[i + 2];
+                const v = src + r0[k], nv = v > T ? 255 : 0, err = (v - nv) / div;
+                r0[k + ch] += err; r0[k + 2 * ch] += err; r1[k - ch] += err; r1[k] += err; r1[k + ch] += err; r2[k] += err;
+                out[(gy * gw + gx) * ch + c] = nv;
+            }
+        }
+        const t = r0; r0 = r1; r1 = r2; r2 = t; r2.fill(0);
+    }
+    const keep = 1 - strength, full = strength >= 1;
+    for (let y = 0; y < H; y++) {
+        const by = (y / px) | 0, orow = by * gw, start = (sx + (sy + y) * totalW) * 4;
+        // at full strength every row of a block row is the same: write the first, copy it down
+        if (full && y % px !== 0) { const from = (sx + (sy + y - 1) * totalW) * 4; pix.copyWithin(start, from, from + W * 4); continue; }
+        let i = start;
+        for (let x = 0; x < W; x++, i += 4) {
+            const o = (orow + ((x / px) | 0)) * ch;
+            const r = out[o], g = color ? out[o + 1] : r, b = color ? out[o + 2] : r;
+            if (full) { pix[i] = r; pix[i + 1] = g; pix[i + 2] = b; }
+            else { pix[i] = pix[i] * keep + r * strength; pix[i + 1] = pix[i + 1] * keep + g * strength; pix[i + 2] = pix[i + 2] * keep + b * strength; }
+        }
+    }
+}
+
+// Atkinson: each pixel becomes black or white (per channel in COLOR), and 1/divisor of its error goes to six
+// neighbours: two to the right, three below, one two rows down (Spread sets the divisor, 12 to 6). Three rolling
+// rows of error instead of a copy of the picture, and each pixel is written as soon as it is decided.
+let _atkRows = null;
 function applyAtkinson() {
-    let d = pixelDensity();
-    let totalW = width * d;
-    let sx = Math.floor(videoX * d);
-    let ex = Math.floor((videoX + videoW) * d);
-    let sy = Math.floor(videoY * d);
-    let ey = Math.floor((videoY + videoH) * d);
-    let regionW = ex - sx;
-    let regionH = ey - sy;
-    let thresh = atkinsonThreshold;
-    let errDiv = Math.round(map(atkinsonSpread, 0, 100, 12, 6));
-    let strength = atkinsonStrength / 100;
-
-    function diffuse(ch) {
-        for (let ry = 0; ry < regionH; ry++) {
-            for (let rx = 0; rx < regionW; rx++) {
-                let i = rx + ry * regionW;
-                let old = ch[i];
-                let nv = old > thresh ? 255 : 0;
-                ch[i] = nv;
-                let err = (old - nv) / errDiv;
-                if (rx + 1 < regionW) ch[i + 1] += err;
-                if (rx + 2 < regionW) ch[i + 2] += err;
-                if (ry + 1 < regionH) {
-                    if (rx - 1 >= 0) ch[i + regionW - 1] += err;
-                    ch[i + regionW] += err;
-                    if (rx + 1 < regionW) ch[i + regionW + 1] += err;
+    const pix = pixels, d = pixelDensity(), totalW = width * d;
+    const sx = Math.floor(videoX * d), ex = Math.floor((videoX + videoW) * d);
+    const sy = Math.floor(videoY * d), ey = Math.floor((videoY + videoH) * d);
+    const W = ex - sx, H = ey - sy;
+    if (W <= 0 || H <= 0) return;
+    const thresh = atkinsonThreshold, div = Math.round(map(atkinsonSpread, 0, 100, 12, 6));
+    const strength = atkinsonStrength / 100, keep = 1 - strength, full = strength >= 1;
+    const color = atkinsonColorMode !== 'bw', ch = color ? 3 : 1;
+    const size = (W + 4) * ch;   // one spare cell on the left, three on the right
+    if (!_atkRows || _atkRows[0].length < size) _atkRows = [0, 1, 2].map(() => new Float64Array(size));
+    let [r0, r1, r2] = _atkRows;
+    r0.fill(0, 0, size); r1.fill(0, 0, size); r2.fill(0, 0, size);
+    const T = thresh;
+    const px = Math.max(1, Math.round(atkinsonPixel));   // in canvas pixels, like Dither's Pixelation: 1 = every pixel on any screen
+    if (px > 1) { atkinsonBlocks(pix, totalW, sx, sy, W, H, px, T, div, strength, color); return; }
+    for (let y = 0; y < H; y++) {
+        let i = (sx + (sy + y) * totalW) * 4;
+        if (!color) {
+            for (let e = 1; e <= W; e++, i += 4) {
+                const v = 0.299 * pix[i] + 0.587 * pix[i + 1] + 0.114 * pix[i + 2] + r0[e];
+                const nv = v > T ? 255 : 0, err = (v - nv) / div;
+                r0[e + 1] += err; r0[e + 2] += err; r1[e - 1] += err; r1[e] += err; r1[e + 1] += err; r2[e] += err;
+                if (full) { pix[i] = nv; pix[i + 1] = nv; pix[i + 2] = nv; }
+                else { const m = nv * strength; pix[i] = pix[i] * keep + m; pix[i + 1] = pix[i + 1] * keep + m; pix[i + 2] = pix[i + 2] * keep + m; }
+            }
+        } else {
+            for (let e = 3; e <= W * 3; e += 3, i += 4) {
+                for (let c = 0; c < 3; c++) {
+                    const k = e + c, v = pix[i + c] + r0[k];
+                    const nv = v > T ? 255 : 0, err = (v - nv) / div;
+                    r0[k + 3] += err; r0[k + 6] += err; r1[k - 3] += err; r1[k] += err; r1[k + 3] += err; r2[k] += err;
+                    pix[i + c] = full ? nv : pix[i + c] * keep + nv * strength;
                 }
-                if (ry + 2 < regionH) ch[i + regionW * 2] += err;
             }
         }
+        const t = r0; r0 = r1; r1 = r2; r2 = t; r2.fill(0, 0, size);
     }
-
-    if (atkinsonColorMode === 'bw') {
-        let gray = getScratchFloat(regionW * regionH);
-        for (let ry = 0; ry < regionH; ry++) {
-            for (let rx = 0; rx < regionW; rx++) {
-                let idx = ((sx + rx) + (sy + ry) * totalW) * 4;
-                gray[rx + ry * regionW] = 0.299 * pixels[idx] + 0.587 * pixels[idx + 1] + 0.114 * pixels[idx + 2];
-            }
-        }
-        diffuse(gray);
-        for (let ry = 0; ry < regionH; ry++) {
-            for (let rx = 0; rx < regionW; rx++) {
-                let idx = ((sx + rx) + (sy + ry) * totalW) * 4;
-                let val = Math.max(0, Math.min(255, Math.round(gray[rx + ry * regionW])));
-                pixels[idx] = Math.round(pixels[idx]*(1-strength) + val*strength);
-                pixels[idx+1] = Math.round(pixels[idx+1]*(1-strength) + val*strength);
-                pixels[idx+2] = Math.round(pixels[idx+2]*(1-strength) + val*strength);
-            }
-        }
-    } else {
-        let sz = regionW * regionH;
-        let rCh = getScratchFloat(sz);
-        let gCh = getScratchFloat2(sz);
-        let bCh = getScratchFloat3(sz);
-        for (let ry = 0; ry < regionH; ry++) {
-            for (let rx = 0; rx < regionW; rx++) {
-                let idx = ((sx + rx) + (sy + ry) * totalW) * 4;
-                rCh[rx + ry * regionW] = pixels[idx];
-                gCh[rx + ry * regionW] = pixels[idx + 1];
-                bCh[rx + ry * regionW] = pixels[idx + 2];
-            }
-        }
-        [rCh, gCh, bCh].forEach(diffuse);
-        for (let ry = 0; ry < regionH; ry++) {
-            for (let rx = 0; rx < regionW; rx++) {
-                let idx = ((sx + rx) + (sy + ry) * totalW) * 4;
-                let i = rx + ry * regionW;
-                pixels[idx] = Math.round(pixels[idx]*(1-strength) + Math.max(0,Math.min(255,Math.round(rCh[i])))*strength);
-                pixels[idx+1] = Math.round(pixels[idx+1]*(1-strength) + Math.max(0,Math.min(255,Math.round(gCh[i])))*strength);
-                pixels[idx+2] = Math.round(pixels[idx+2]*(1-strength) + Math.max(0,Math.min(255,Math.round(bCh[i])))*strength);
-            }
-        }
-    }
+    _atkRows = [r0, r1, r2];
 }
 
 function applyScanlines() {
@@ -1495,10 +1518,18 @@ function applyCurve() {
     let ex = Math.floor((videoX + videoW) * d);
     let sy = Math.floor(videoY * d);
     let ey = Math.floor((videoY + videoH) * d);
-    let cx = (sx + ex) / 2;
-    let cy = (sy + ey) / 2;
-    let hw = (ex - sx) / 2;
-    let hh = (ey - sy) / 2;
+    // Exact video rect in device pixels (it can start part-way into a pixel), like the GPU's u_videoRect
+    let cx = (videoX + videoW / 2) * d;
+    let cy = (videoY + videoH / 2) * d;
+    let hw = videoW * d / 2;
+    let hh = videoH * d / 2;
+    // Sample limits: the first and last pixels the video fully covers. A pixel the video's edge only partly
+    // covers is drawn black, and clamping to it smeared dark streaks past the edge. Same limits as the GPU
+    // (vrClampInner in hod-shader-fx.js).
+    let minX = Math.max(sx, Math.ceil(videoX * d - 0.001));
+    let maxX = Math.max(minX, Math.min(ex - 1, Math.floor((videoX + videoW) * d + 0.001) - 1));
+    let minY = Math.max(sy, Math.ceil(videoY * d - 0.001));
+    let maxY = Math.max(minY, Math.min(ey - 1, Math.floor((videoY + videoH) * d + 0.001) - 1));
     let original = getScratchBuffer(pixels.length);
     for (let y = sy; y < ey; y++) {
         let start = (sx + y * totalW) * 4;
@@ -1508,10 +1539,14 @@ function applyCurve() {
     let mode = curveDirection;
     let fringe = curveFringe / 100;
 
-    // Distort function: returns [srcNx, srcNy] from normalized coords
+    // Distort function: returns [srcNx, srcNy] from normalized coords (-1..1 across the video).
+    // Same maths as the GPU version (hod-shader-fx.js FRAG_CURVE), which works on -0.5..0.5 with twice the
+    // strength: halve the coords, bend, double back. This used to run at twice the GPU's strength, so pinch
+    // and mustache folded past the centre and showed a mirrored ghost in the corners.
     function distortPt(nx, ny, kMul) {
-        let km = k * kMul;
-        let r2 = nx * nx + ny * ny;
+        let km = k * 2 * kMul;
+        let hx = nx * 0.5, hy = ny * 0.5;
+        let r2 = hx * hx + hy * hy;
         if (mode === 'barrel') {
             let f = 1 + km * r2;
             return [nx * f, ny * f];
@@ -1522,8 +1557,8 @@ function applyCurve() {
             let f = 1 + km * r2 + km * 0.5 * r2 * r2;
             return [nx * f, ny * f];
         } else if (mode === 'squeeze') {
-            let fx = 1 + km * nx * nx;
-            let fy = 1 - km * 0.5 * ny * ny;
+            let fx = 1 + km * hx * hx;
+            let fy = 1 - km * 0.5 * hy * hy;
             return [nx * fx, ny * fy];
         } else { // mustache
             let f = 1 + km * (r2 - 2.5 * r2 * r2);
@@ -1531,13 +1566,14 @@ function applyCurve() {
         }
     }
 
-    // Bilinear sample from original buffer
+    // Bilinear sample from original buffer. Points past the video's edge take the edge colour (the GPU
+    // version clamps the same way), so nothing outside the video is ever read.
     function bilinear(orig, srcX, srcY) {
+        srcX = Math.max(minX, Math.min(maxX, srcX));
+        srcY = Math.max(minY, Math.min(maxY, srcY));
         let x0 = Math.floor(srcX), y0 = Math.floor(srcY);
         let fx = srcX - x0, fy = srcY - y0;
-        x0 = Math.max(sx, Math.min(ex - 1, x0));
         let x1 = Math.min(ex - 1, x0 + 1);
-        y0 = Math.max(sy, Math.min(ey - 1, y0));
         let y1 = Math.min(ey - 1, y0 + 1);
         let i00 = (x0 + y0 * totalW) * 4;
         let i10 = (x1 + y0 * totalW) * 4;
@@ -1556,8 +1592,9 @@ function applyCurve() {
     let fk = fringe * 0.15;
     for (let y = sy; y < ey; y++) {
         for (let x = sx; x < ex; x++) {
-            let nx = (x - cx) / hw;
-            let ny = (y - cy) / hh;
+            // Pixel centres, like the GPU's texture coords
+            let nx = (x + 0.5 - cx) / hw;
+            let ny = (y + 0.5 - cy) / hh;
             let dstIdx = (x + y * totalW) * 4;
 
             if (hasFringe) {
@@ -1565,15 +1602,15 @@ function applyCurve() {
                 let [rnx, rny] = distortPt(nx, ny, 1 + fk);
                 let [gnx, gny] = distortPt(nx, ny, 1);
                 let [bnx, bny] = distortPt(nx, ny, 1 - fk);
-                let rSamp = bilinear(original, rnx * hw + cx, rny * hh + cy);
-                let gSamp = bilinear(original, gnx * hw + cx, gny * hh + cy);
-                let bSamp = bilinear(original, bnx * hw + cx, bny * hh + cy);
+                let rSamp = bilinear(original, rnx * hw + cx - 0.5, rny * hh + cy - 0.5);
+                let gSamp = bilinear(original, gnx * hw + cx - 0.5, gny * hh + cy - 0.5);
+                let bSamp = bilinear(original, bnx * hw + cx - 0.5, bny * hh + cy - 0.5);
                 pixels[dstIdx]   = Math.round(rSamp[0]);
                 pixels[dstIdx+1] = Math.round(gSamp[1]);
                 pixels[dstIdx+2] = Math.round(bSamp[2]);
             } else {
                 let [snx, sny] = distortPt(nx, ny, 1);
-                let samp = bilinear(original, snx * hw + cx, sny * hh + cy);
+                let samp = bilinear(original, snx * hw + cx - 0.5, sny * hh + cy - 0.5);
                 pixels[dstIdx]   = Math.round(samp[0]);
                 pixels[dstIdx+1] = Math.round(samp[1]);
                 pixels[dstIdx+2] = Math.round(samp[2]);
@@ -2035,21 +2072,6 @@ function applyCRT() {
         }
     }
 
-    // Draw-phase: scanlines + glow + curvature vignette
-    push();
-    drawingContext.save();
-    drawingContext.beginPath();
-    drawingContext.rect(videoX, videoY, videoW, videoH);
-    drawingContext.clip();
-
-    // Scanlines
-    let scanWeight = crtScanWeight;
-    let lineH = Math.max(2, scanWeight + 1);
-    drawingContext.fillStyle = `rgba(0,0,0,${0.15 * scanWeight})`;
-    for (let y = videoY; y < videoY + videoH; y += lineH) {
-        drawingContext.fillRect(videoX, y, videoW, Math.max(1, scanWeight * 0.5));
-    }
-
     // Phosphor patterns — applied directly to pixel buffer for performance
     if (crtPhosphor !== 'none') {
         let phStr = crtGlow / 100;
@@ -2084,22 +2106,37 @@ function applyCRT() {
         }
     }
 
-    // Barrel curvature vignette
-    if (crtCurvature > 5) {
-        let curv = crtCurvature / 100;
-        let grad = drawingContext.createRadialGradient(
-            videoX + videoW/2, videoY + videoH/2, Math.min(videoW, videoH) * 0.3,
-            videoX + videoW/2, videoY + videoH/2, Math.max(videoW, videoH) * (0.55 + curv * 0.2)
-        );
-        grad.addColorStop(0, 'rgba(0,0,0,0)');
-        grad.addColorStop(0.7, `rgba(0,0,0,${curv * 0.3})`);
-        grad.addColorStop(1, `rgba(0,0,0,${curv * 0.8})`);
-        drawingContext.fillStyle = grad;
-        drawingContext.fillRect(videoX, videoY, videoW, videoH);
+    // Scanlines + curvature corner darkening. These used to be drawn on the canvas, but this runs between
+    // loadPixels() and updatePixels(), so updatePixels() wiped them and they never showed. Written into the
+    // pixel buffer instead, same sizes and strengths as the old drawing (and as the GPU version's corners).
+    let scanWeight = crtScanWeight;
+    let lineH = Math.max(2, scanWeight + 1), lineOn = Math.max(1, scanWeight * 0.5);
+    let scanMul = 1 - Math.min(1, 0.15 * scanWeight);
+    let curv = crtCurvature > 5 ? crtCurvature / 100 : 0;
+    if (scanWeight > 0 || curv > 0) {
+        let cx = (sx + ex) / 2, cy = (sy + ey) / 2;
+        let inner = Math.min(ex - sx, ey - sy) * 0.3;
+        let outer = Math.max(ex - sx, ey - sy) * (0.55 + curv * 0.2);
+        let span = Math.max(1, outer - inner);
+        for (let y = sy; y < ey; y++) {
+            let rowMul = (scanWeight > 0 && ((y - sy) / d) % lineH < lineOn) ? scanMul : 1;
+            let dy = y - cy;
+            for (let x = sx; x < ex; x++) {
+                let m = rowMul;
+                if (curv > 0) {
+                    let dx = x - cx;
+                    let t = (Math.sqrt(dx * dx + dy * dy) - inner) / span;
+                    if (t > 0) {
+                        t = Math.min(1, t);
+                        m *= 1 - (t < 0.7 ? (t / 0.7) * curv * 0.3 : curv * 0.3 + (t - 0.7) / 0.3 * curv * 0.5);
+                    }
+                }
+                if (m === 1) continue;
+                let idx = (x + y * totalW) * 4;
+                pixels[idx] = pixels[idx] * m; pixels[idx+1] = pixels[idx+1] * m; pixels[idx+2] = pixels[idx+2] * m;
+            }
+        }
     }
-
-    drawingContext.restore();
-    pop();
 }
 
 // ---------------------------------------------------------------------------
@@ -2121,7 +2158,9 @@ function randomizeEffect(effectName) {
                 val = '#' + Math.floor(Math.random()*16777215).toString(16).padStart(6,'0');
             } else {
                 // Enum — pick from known options based on DOM buttons
-                let btns = document.querySelectorAll(`[data-effect="${effectName}"] .selector-btn, #fx-params-${effectName} .selector-btn, #fx-params-${effectName} .fx-shape-btn`);
+                let btns = ['timewarp','datamosh','feedback','particlesphere'].includes(effectName) || (typeof BODY_EFFECTS !== 'undefined' && BODY_EFFECTS[effectName]) ? document.querySelectorAll('#' +
+                    FX_UI_CONFIG[effectName].controls.find(c => String(c.setter).includes('=>'+p.v+'=')).cid + ' .selector-btn') :
+                    document.querySelectorAll(`[data-effect="${effectName}"] .selector-btn, #fx-params-${effectName} .selector-btn, #fx-params-${effectName} .fx-shape-btn`);
                 if (btns.length > 0) {
                     let options = Array.from(btns).map(b => b.dataset.value).filter(Boolean);
                     val = options[Math.floor(Math.random() * options.length)] || def;
@@ -2136,12 +2175,18 @@ function randomizeEffect(effectName) {
             allSliders.forEach(s => {
                 if (s.id && s.id.includes(p.v.replace(/([A-Z])/g, '-$1').toLowerCase())) matched = s;
             });
+            if (!matched && typeof findParamControl === 'function') {
+                let ctrl = findParamControl(effectName, p);
+                if (ctrl) matched = document.getElementById(ctrl.sid) || { min: ctrl.min, max: ctrl.max, step: ctrl.step };
+            }
             if (matched) {
                 let min = parseFloat(matched.min), max = parseFloat(matched.max);
                 val = min + Math.random() * (max - min);
                 val = parseFloat(matched.step) < 1 ? Math.round(val * 10) / 10 : Math.round(val);
+                let c = typeof findParamControl === 'function' ? findParamControl(effectName, p) : null;
+                if (c && c.scale && c.scale !== 1) val = val / c.scale;   // slider shows 10x: write the real value
             } else {
-                val = def * (0.5 + Math.random());
+                return;   // no slider to read a range from: leave this one as it is rather than guess
             }
         }
         p.s(val);
@@ -2159,59 +2204,107 @@ function resetEffect(effectName) {
     syncFxControlsForEffect(effectName);
 }
 
+// Only a direct edit, reset, or preset should replace a sync baseline.
+// Read back the setter's result so sliders in tenths keep their real units.
+function rememberFxEdit(effectName, sliderId) {
+    for (const cfg of [fxAudioSync[effectName], fxHandsSync[effectName]]) {
+        if (cfg?._baseValue == null) continue;
+        const param = FX_PARAM_MAP[effectName]?.[cfg.paramIndex];
+        if (!param || (sliderId && findParamControl(effectName, param)?.sid !== sliderId)) continue;
+        cfg._baseValue = param.g();
+    }
+}
+
+function showMotionControls(id) {
+    const index = id === 'datamosh' && datamoshStyle === 'live' ? 5 :
+        id === 'feedback' && feedbackStyle === 'subject' ? 6 : 0;
+    for (const c of FX_UI_CONFIG[id].controls) {
+        if (!c.when) continue;
+        const node = document.getElementById(c.sid || c.cid);
+        const row = c.sid ? node.parentElement : node;
+        row.style.display = c.when() ? '' : 'none';
+        if (c.cid) row.previousElementSibling.style.display = c.when() ? 'block' : 'none';
+    }
+    for (const kind of ['async','hsync']) {
+        const target = document.getElementById('fx-'+kind+'-param-'+id);
+        if (!target) continue;
+        for (const opt of target.options) opt.disabled = index ? +opt.value !== index : +opt.value >= 4;
+        const cfg = kind === 'async' ? _ensureFxAudioSync(id) : _ensureFxHandsSync(id);
+        if (index ? cfg.paramIndex !== index : cfg.paramIndex >= 4) {
+            releaseFxControl(id,cfg);
+            cfg.paramIndex = index;
+            if (kind === 'async' && !cfg.enabled) cfg.band = index ? 'bass' : 'kick';
+        }
+        target.value = cfg.paramIndex;
+        if (kind === 'async') syncFxAudioSyncUI(id);
+    }
+}
+
+function showTimewarpControls() {
+    for (const c of FX_UI_CONFIG.timewarp.controls) {
+        if (!c.when) continue;
+        const node = document.getElementById(c.sid || c.cid);
+        if (!node) continue;
+        const row = c.sid ? node.parentElement : node;
+        row.style.display = c.when() ? '' : 'none';
+        if (c.cid) row.previousElementSibling.style.display = c.when() ? 'block' : 'none';
+    }
+    const target = document.getElementById('fx-async-param-timewarp');
+    if (!target) return;
+    const delay = timewarpMode === 'delay';
+    for (const opt of target.options) opt.disabled = (opt.value === '0') === delay;
+    const cfg = _ensureFxAudioSync('timewarp');
+    const index = delay ? 5 : 0;
+    if (index !== cfg.paramIndex) {
+        releaseFxControl('timewarp',cfg);
+        cfg.paramIndex = index;
+        if (!cfg.enabled) cfg.band = delay ? 'vocal' : 'kick';
+        syncFxAudioSyncUI('timewarp');
+    }
+}
+
 function syncFxControlsForEffect(effectName) {
+    rememberFxEdit(effectName);
     let group = document.getElementById('fx-params-' + effectName);
     if (!group) return;
-    let params = FX_PARAM_MAP[effectName];
-    if (!params) return;
-    params.forEach(p => {
-        let val = p.g();
-        // Sync sliders
-        group.querySelectorAll('input[type="range"]').forEach(sl => {
-            if (sl.id && sl.id.includes(p.v.replace(/([A-Z])/g, '-$1').toLowerCase().replace(/^-/, ''))) {
-                sl.value = val;
+    // Address each declared control directly. A generic checkbox search also
+    // changed the audio and gesture switches when an effect was reset.
+    if (['datamosh','feedback'].includes(effectName)) showMotionControls(effectName);
+    if (effectName === 'timewarp') showTimewarpControls();
+    for (const control of FX_UI_CONFIG[effectName]?.controls || []) {
+        const value = globalThis.HODPatch?.controlValue(effectName, control);
+        if (value === undefined) continue;
+        const node = document.getElementById(control.sid || control.cid || control.tid);
+        if (!node) continue;
+        if (control.type === 'toggle') node.checked = !!value;
+        else if (control.type === 'selector' || control.type === 'shape') {
+            for (const button of node.querySelectorAll('[data-value]')) {
+                button.classList.toggle('active', button.dataset.value === String(value));
             }
-        });
-        // Sync number inputs
-        group.querySelectorAll('input[type="number"]').forEach(inp => {
-            if (inp.id && inp.id.includes(p.v.replace(/([A-Z])/g, '-$1').toLowerCase().replace(/^-/, ''))) {
-                inp.value = val;
-            }
-        });
-        // Sync color pickers
-        group.querySelectorAll('input[type="color"]').forEach(cp => {
-            if (cp.id && cp.id.includes(p.v.replace(/([A-Z])/g, '-$1').toLowerCase().replace(/^-/, ''))) {
-                cp.value = val;
-            }
-        });
-        // Sync hex inputs
-        group.querySelectorAll('.fx-hex-input').forEach(hi => {
-            if (hi.id && hi.id.includes(p.v.replace(/([A-Z])/g, '-$1').toLowerCase().replace(/^-/, ''))) {
-                hi.value = val;
-            }
-        });
-        // Sync selector buttons
-        if (typeof val === 'string' && !val.startsWith('#')) {
-            group.querySelectorAll('.selector-btn, .fx-shape-btn').forEach(btn => {
-                if (btn.parentElement && btn.dataset.value === val) {
-                    btn.parentElement.querySelectorAll('.selector-btn, .fx-shape-btn').forEach(b => b.classList.remove('active'));
-                    btn.classList.add('active');
-                }
-            });
+        } else if (control.type === 'text') node.value = value;
+        else if (control.type === 'slider' || control.type === 'color') {
+            const raw = control.scale ? value * control.scale : value;
+            node.style.removeProperty('--fx-live');
+            node.value = raw;
+            const paired = document.getElementById(control.vid || control.hid);
+            if (paired) paired.value = raw;
         }
-        // Sync toggle switches
-        if (typeof val === 'boolean') {
-            group.querySelectorAll('input[type="checkbox"]').forEach(cb => {
-                cb.checked = val;
-            });
-        }
-    });
+    }
 }
 
 // ---------------------------------------------------------------------------
 // FX_HINTS — inline helper text for each effect (shown in FX card grid)
 // ---------------------------------------------------------------------------
 const FX_HINTS = {
+    outline:'Print the edges in ink. Mids move Weight.',
+    depthecho:'You stay sharp while older copies of you step back down a hall. Bass moves Distance.',
+    gestures:'Your last few moves hang behind you as tinted cutouts. Bass moves Spread.',
+    thermalwave:'Heat colours on you, a sound wave behind you. Mids raise the wave.',
+    bluecarbon:'Your picture as a carbon copy, with blue shadows trailing off the page. Mids move Spread.',
+    cityblocks:'The picture stands up as blocks, taller where it is brighter. Bass raises them.',
+    feedback:'Masked Feedback leaves a Subject trail over the live room. Bass moves Drift.',
+    datamosh:'Live Mosh carries old colour with movement. Bass moves Drag.',
+    timewarp:'Choose Delay for Time Displacement. Try Wave or Time Delta. Audio Sync can bend the wave with the mids.',
     // Color
     sepia:'Warm brown vintage photo tone',
     tint:'Applies a single-color wash over the image',
@@ -2311,9 +2404,19 @@ function buildFxPanel() {
     // Build cards for ALL effects (shown/hidden per category)
     let fxFavorites; try { fxFavorites = JSON.parse(localStorage.getItem('blobfx-favorites') || '[]'); } catch(e) { fxFavorites = []; }
     for (let [effectName, cfg] of Object.entries(FX_UI_CONFIG)) {
+        if (fxFolded(effectName)) continue;   // a type on another card (hod-families.js)
         let card = document.createElement('div');
         card.className = 'fx-card';
         card.dataset.effect = effectName;
+        card.tabIndex = 0;
+        card.setAttribute('role', 'button');
+        card.setAttribute('aria-label', cfg.label);
+        card.addEventListener('keydown', e => {
+            if (e.key !== 'Enter' && e.key !== ' ') return;
+            e.preventDefault();
+            e.stopPropagation();
+            card.click();
+        });
         card.dataset.cat = FX_CATEGORIES[effectName];
         var catColor = FX_CAT_COLORS[FX_CATEGORIES[effectName]];
         card.style.setProperty('--cat-color', catColor);
@@ -2352,7 +2455,13 @@ function buildFxPanel() {
             toggleFxFavorite(effectName);
         });
         card.appendChild(star);
-        card.addEventListener('click', () => selectFxEffect(effectName));
+        card.addEventListener('mousedown', e => {
+            if (e.button !== 0 || e.target.closest('.fx-fav') || card.hasAttribute('aria-disabled') ||
+                ui.tlContainer.classList.contains('hidden')) return;
+            fxDragState = { effect: effectName, cat: FX_CATEGORIES[effectName],
+                startX: e.clientX, startY: e.clientY, dragging: false, origin: card };
+        });
+        card.addEventListener('click', () => selectFxEffect(fxCardTarget(effectName), { edit: true }));
         cardGrid.appendChild(card);
     }
     buildFxFavoritesRow();
@@ -2372,8 +2481,9 @@ function buildFxPanel() {
             }
             // Show matches across ALL categories
             cards.forEach(card => {
-                const label = (FX_UI_CONFIG[card.dataset.effect] || {}).label || '';
-                const match = label.toLowerCase().includes(q) || card.dataset.effect.includes(q);
+                const match = fxMembers(card.dataset.effect).some(id => [FX_HINTS[id], FX_SEARCH_NAMES[id], (FX_UI_CONFIG[id] || {}).label, id]
+                        .some(text => (text || '').toLowerCase().includes(q))) ||
+                    (card.dataset.effect === 'timewarp' && 'time displacement delay time delta'.includes(q));
                 card.style.display = match ? '' : 'none';
             });
         });
@@ -2495,6 +2605,8 @@ function buildFxPanel() {
             group.appendChild(hdr);
         }
 
+        if (fxFamily(effectName)) group.appendChild(fxTypeRow(effectName));
+
         // Controls
         cfg.controls.forEach(ctrl => {
             if (ctrl.type === 'slider') {
@@ -2516,7 +2628,7 @@ function buildFxPanel() {
                     let setStr = ctrl.setter.toString();
                     let m = setStr.match(/=>(\w+)=/);
                     if (m && FX_DEFAULTS[effectName][m[1]] !== undefined) {
-                        initVal = FX_DEFAULTS[effectName][m[1]];
+                        initVal = FX_DEFAULTS[effectName][m[1]] * (ctrl.scale || 1);
                     }
                 }
                 rangeInput.value = initVal;
@@ -2540,6 +2652,7 @@ function buildFxPanel() {
                 let row = document.createElement('div');
                 row.className = 'selector-row';
                 row.id = ctrl.cid;
+                if (ctrl.cid === 'timewarp-map-buttons') row.style.flexWrap = 'wrap';
                 ctrl.opts.forEach((opt, i) => {
                     let btn = document.createElement('button');
                     btn.className = 'selector-btn' + (i === 0 ? ' active' : '');
@@ -2548,6 +2661,20 @@ function buildFxPanel() {
                     row.appendChild(btn);
                 });
                 group.appendChild(row);
+            } else if (ctrl.type === 'text') {
+                let lbl = document.createElement('label');
+                lbl.textContent = ctrl.label;
+                lbl.htmlFor = ctrl.cid;
+                lbl.style.cssText = 'font-size:9px;font-weight:600;color:var(--text-muted);margin-top:4px;display:block';
+                let field = document.createElement('input');
+                field.type = 'text';
+                field.id = ctrl.cid;
+                field.className = 'fx-hex-input';
+                field.style.cssText = 'width:100%;box-sizing:border-box;text-transform:none';
+                field.maxLength = ctrl.maxLength || 24;
+                field.autocomplete = 'off';
+                field.value = Object.values(FX_DEFAULTS[effectName] || {}).find(v => typeof v === 'string' && !v.startsWith('#')) || '';
+                group.append(lbl, field);
             } else if (ctrl.type === 'color') {
                 let lbl = document.createElement('label');
                 lbl.textContent = ctrl.label;
@@ -2724,11 +2851,13 @@ function switchFxCategory(cat) {
     updateCardHighlights();
 }
 
-function selectFxEffect(name) {
+function selectFxEffect(name, options = {}) {
     // Click again on active+viewed effect → deselect (toggle off)
-    if (name === currentViewedEffect && activeEffects.has(name)) {
+    if (!options.edit && name === currentViewedEffect && activeEffects.has(name)) {
         activeEffects.delete(name);
+        hiddenEffects.delete(name);
         currentViewedEffect = null;
+        window.HODWorkspace?.browse();
         hideFxParams();
         updateFxOnButton();
         updateCardHighlights();
@@ -2746,6 +2875,8 @@ function selectFxEffect(name) {
     // Switch to the correct category if needed
     let cat = FX_CATEGORIES[name];
     if (cat && cat !== currentFxCat) switchFxCategory(cat);
+    globalThis.HODLooks?.prepare(name);
+    window.HODWorkspace?.tune(name);
     // Auto-activate on select (click-to-apply)
     if (!activeEffects.has(name)) activeEffects.add(name);
     showFxParams(name);
@@ -2836,10 +2967,12 @@ function updateCardHighlights() {
     let audioActive = audioLoaded && (audioPlaying || micActive || videoAudioActive);
     document.querySelectorAll('#fx-card-grid .fx-card, #fx-favorites-row .fx-card').forEach(card => {
         let name = card.dataset.effect;
-        card.classList.toggle('viewing', name === currentViewedEffect);
-        card.classList.toggle('active-effect', activeEffects.has(name));
+        // A card in the grid stands for its whole family; a favourite stands for itself.
+        let ids = card.closest('#fx-card-grid') ? fxMembers(name) : [name];
+        card.classList.toggle('viewing', ids.includes(currentViewedEffect));
+        card.classList.toggle('active-effect', ids.some(id => activeEffects.has(id)));
         // Audio sync badge
-        let synced = fxAudioSync[name] && fxAudioSync[name].enabled;
+        let synced = ids.some(id => fxAudioSync[id] && fxAudioSync[id].enabled);
         card.classList.toggle('has-audio-sync', !!synced);
         let badge = card.querySelector('.fx-audio-badge');
         if (badge) badge.classList.toggle('pulsing', !!synced && audioActive);
@@ -2883,7 +3016,7 @@ function buildFxFavoritesRow() {
         audioBadge.className = 'fx-audio-badge' + (synced ? ' pulsing' : '');
         audioBadge.textContent = '\u266B';
         card.appendChild(audioBadge);
-        card.addEventListener('click', () => selectFxEffect(name));
+        card.addEventListener('click', () => selectFxEffect(name, { edit: true }));
         row.appendChild(card);
     });
 }
@@ -2908,6 +3041,8 @@ function applyPreset(presetKey, isCustom) {
         if (paramMap) {
             paramMap.forEach(p => {
                 if (params[p.v] !== undefined) p.s(params[p.v]);
+                else if (['timewarp','datamosh','feedback','particlesphere'].includes(effectName) ||
+                    (typeof BODY_EFFECTS !== 'undefined' && BODY_EFFECTS[effectName])) p.s(FX_DEFAULTS[effectName][p.v]);
             });
         }
         // Activate the effect
@@ -2957,7 +3092,7 @@ function captureCurrentState() {
         let paramMap = FX_PARAM_MAP[name];
         if (!paramMap) return;
         snapshot[name] = {};
-        paramMap.forEach(p => { snapshot[name][p.v] = p.g(); });
+        paramMap.forEach((p, i) => { snapshot[name][p.v] = HODPatch.baseValue(name, i); });
     });
     return snapshot;
 }
@@ -3167,8 +3302,10 @@ function switchFxView(view) {
     if (!effectsView || !presetsView) return;
     effectsView.style.display = view === 'effects' ? '' : 'none';
     presetsView.style.display = view === 'presets' ? '' : 'none';
+    document.getElementById('fx-frame-view').style.display = view === 'frame' ? '' : 'none';
     document.querySelectorAll('.fx-view-btn').forEach(btn => {
         btn.classList.toggle('active', btn.dataset.view === view);
+        btn.setAttribute('aria-selected', String(btn.dataset.view === view));
     });
     if (view === 'presets' && !document.getElementById('fx-preset-grid').children.length) {
         buildPresetPanel();
@@ -3179,8 +3316,7 @@ function switchFxView(view) {
 // Post Process list — Effecto-style active effects list with eye toggles
 // ---------------------------------------------------------------------------
 function updatePostProcessList() {
-    // Replaced by Layers panel — rebuild active effects list there instead
-    if (typeof _rebuildActiveEffectsList === 'function') _rebuildActiveEffectsList();
+    // The Layers tab lists the effects that are on.
     let wrapper = document.getElementById('fx-postprocess');
     if (wrapper) wrapper.style.display = 'none';
 }
@@ -3206,12 +3342,8 @@ function buildFxAudioSyncSection(effectName, group) {
     let paramMap = FX_PARAM_MAP[effectName];
     if (!paramMap || paramMap.length === 0) return;
 
-    // Filter to numeric params only
-    let defaults = FX_DEFAULTS[effectName] || {};
-    let numericParams = paramMap.filter((p, i) => {
-        let def = defaults[p.v];
-        return typeof def === 'number' || def === undefined;
-    });
+    // A numeric selector (e.g. slide direction) isn't a continuous slider.
+    let numericParams = paramMap.filter(p => p.modulate !== false && typeof p.g() === 'number' && findParamControl(effectName, p));
     if (numericParams.length === 0) return;
 
     let section = document.createElement('div');
@@ -3250,7 +3382,7 @@ function buildFxAudioSyncSection(effectName, group) {
         opt.value = realIndex;
         // Convert camelCase to readable label
         let label = p.v.replace(/([A-Z])/g, ' $1').replace(/^./, s => s.toUpperCase());
-        opt.textContent = label;
+        opt.textContent = p.v === 'timewarpDepth' ? 'Wave depth' : label;
         paramSelect.appendChild(opt);
     });
     paramRow.appendChild(paramLabel);
@@ -3331,6 +3463,14 @@ function _loadFxAudioSync() {
 function _ensureFxAudioSync(effectName) {
     if (!fxAudioSync[effectName]) {
         fxAudioSync[effectName] = Object.assign({}, FX_AUDIO_SYNC_DEFAULTS);
+        if (effectName === 'depthecho') fxAudioSync[effectName].band = 'bass';
+        if (effectName === 'gestures') fxAudioSync[effectName].band = 'bass';
+        if (effectName === 'thermalwave') fxAudioSync[effectName].band = 'vocal';
+        if (effectName === 'bluecarbon') fxAudioSync[effectName].band = 'vocal';
+        if (effectName === 'cityblocks') fxAudioSync[effectName].band = 'bass';
+        const studied = typeof BODY_EFFECTS !== 'undefined' && BODY_EFFECTS[effectName]?.band;
+        if (studied) fxAudioSync[effectName].band = studied;
+        if (effectName === 'outline') fxAudioSync[effectName].band = 'vocal';
     }
     return fxAudioSync[effectName];
 }
@@ -3427,8 +3567,8 @@ function buildAudioSyncSummaryPanel() {
         disableBtn.textContent = '\u2715'; // ✕
         disableBtn.title = 'Disable audio sync for ' + uiCfg.label;
         disableBtn.addEventListener('click', () => {
+            releaseFxControl(name, cfg);
             cfg.enabled = false;
-            cfg._baseValue = null;
             _saveFxAudioSync();
             syncFxAudioSyncUI(name);
             updateCardHighlights();
@@ -3464,8 +3604,10 @@ function wireFxAudioSyncListeners() {
         if (toggle) {
             toggle.addEventListener('change', () => {
                 let cfg = _ensureFxAudioSync(effectName);
+                releaseFxControl(effectName, cfg);
                 cfg.enabled = toggle.checked;
-                cfg._baseValue = null; // recapture baseline on next frame
+                const target = document.getElementById('fx-async-param-' + effectName);
+                if (target?.selectedIndex >= 0) cfg.paramIndex = Number(target.value);
                 section.classList.toggle('collapsed', !cfg.enabled);
                 let label = section.querySelector('.sync-label');
                 if (label) label.classList.toggle('active', cfg.enabled);
@@ -3495,8 +3637,8 @@ function wireFxAudioSyncListeners() {
         if (paramSel) {
             paramSel.addEventListener('change', () => {
                 let cfg = _ensureFxAudioSync(effectName);
+                releaseFxControl(effectName, cfg);
                 cfg.paramIndex = parseInt(paramSel.value) || 0;
-                cfg._baseValue = null; // recapture on next frame
                 _saveFxAudioSync();
             });
         }
@@ -3548,15 +3690,20 @@ function wireFxAudioSyncListeners() {
 // ---------------------------------------------------------------------------
 function setupFxUIListeners() {
 
-    function wireSlider(sliderId, inputId, setter) {
+    function wireSlider(effectName, sliderId, inputId, setter) {
         let sl = document.getElementById(sliderId);
         let inp = document.getElementById(inputId);
         if (!sl || !inp) return;
-        sl.addEventListener('input', (e) => { let v = parseFloat(e.target.value); setter(v); inp.value = v; });
-        inp.addEventListener('change', (e) => {
-            let v = parseFloat(e.target.value) || 0;
-            v = Math.max(parseFloat(sl.min), Math.min(parseFloat(sl.max), v));
-            setter(v); sl.value = v; e.target.value = v; e.target.blur();
+        const commit = () => {
+            setter(sl.valueAsNumber);
+            inp.value = sl.value;
+            rememberFxEdit(effectName, sliderId);
+        };
+        sl.addEventListener('input', commit);
+        inp.addEventListener('change', () => {
+            if (Number.isFinite(inp.valueAsNumber)) sl.value = inp.value;
+            commit();
+            inp.blur();
         });
         inp.addEventListener('keydown', (e) => { e.stopPropagation(); });
     }
@@ -3578,6 +3725,23 @@ function setupFxUIListeners() {
         document.querySelectorAll('#' + containerId + ' .selector-btn').forEach(btn => {
             btn.addEventListener('click', (e) => {
                 setter(e.target.dataset.value);
+                if (['datamosh-style-buttons','feedback-style-buttons'].includes(containerId)) {
+                    showMotionControls(containerId.split('-')[0]);
+                    _saveFxAudioSync();
+                }
+                if (containerId === 'timewarp-map-buttons' || containerId === 'timewarp-mode-buttons') {
+                    if (timewarpMap === 'delta' && e.target.dataset.value === 'delta') {
+                        timewarpHistory = 2;
+                        timewarpSplit = 50;
+                        for (const id of ['slider-timewarp-history','slider-timewarp-split']) {
+                            const input = document.getElementById(id);
+                            input.value = id.endsWith('history') ? timewarpHistory : timewarpSplit;
+                            input.dispatchEvent(new Event('input'));
+                        }
+                        showTimewarpControls();
+                    } else showTimewarpControls();
+                    _saveFxAudioSync();
+                }
                 document.querySelectorAll('#' + containerId + ' .selector-btn').forEach(b => b.classList.remove('active'));
                 e.target.classList.add('active');
             });
@@ -3613,7 +3777,12 @@ function setupFxUIListeners() {
     for (let [effectName, cfg] of Object.entries(FX_UI_CONFIG)) {
         cfg.controls.forEach(ctrl => {
             if (ctrl.type === 'slider') {
-                wireSlider(ctrl.sid, ctrl.vid, ctrl.setter);
+                wireSlider(effectName, ctrl.sid, ctrl.vid, ctrl.setter);
+            } else if (ctrl.type === 'text') {
+                const field = document.getElementById(ctrl.cid);
+                field?.addEventListener('input', () => ctrl.setter(field.value.slice(0, ctrl.maxLength || 24)));
+                // Letters typed here must not press the app's shortcuts.
+                field?.addEventListener('keydown', e => e.stopPropagation());
             } else if (ctrl.type === 'color') {
                 wireColorPicker(ctrl.cid, ctrl.hid, ctrl.setter);
             } else if (ctrl.type === 'selector') {
@@ -3696,15 +3865,32 @@ function setupFxUIListeners() {
             let overTl = e.clientX >= tlRect.left && e.clientX <= tlRect.right &&
                          e.clientY >= tlRect.top - 20 && e.clientY <= tlRect.bottom + 20;
             let tlDur = getTimelineDuration();
+            if (fxDragState.origin) {
+                // A drop over the card itself also sends a click. Ignore that
+                // click so a cancelled drag cannot add a full-length effect.
+                const origin = fxDragState.origin;
+                const suppress = event => { event.preventDefault(); event.stopImmediatePropagation(); };
+                origin.addEventListener('click', suppress, true);
+                setTimeout(() => origin.removeEventListener('click', suppress, true), 0);
+            }
             if (overTl && tlDur > 0) {
                 let ratio = Math.max(0, Math.min(1, (e.clientX - tlRect.left) / tlRect.width));
-                let dropTime = snapToBeat(percentToTime(ratio * 100));
+                let dropTime = Math.max(0, Math.min(tlDur - .1, snapToBeat(percentToTime(ratio * 100), e.altKey)));
                 addTimelineSegmentAt(fxDragState.effect, dropTime);
             }
         } else {
             // Click on drag handle without dragging — no-op (toggle is via ON/OFF btn)
         }
         fxDragState = null;
+    });
+
+    window.addEventListener('blur', () => {
+        if (!fxDragState) return;
+        fxDragState = null;
+        ui.dragGhost.style.display = 'none';
+        (ui.tlTrackInner || ui.tlTrack).classList.remove('drag-over');
+        ui.tlDragHint.classList.remove('drop-active');
+        ui.tlGhost.classList.remove('visible');
     });
 
     // ── RANDOMIZE / RESET BUTTONS ──
@@ -3906,15 +4092,15 @@ function applyBlurSharp() {
                 }
             }
             let idx = (x + y * totalW) * 4;
-            if (amount > 0) {
-                // Blur: replace with average
-                let t = amount / 100;
+            if (amount < 0) {
+                // Blur (negative, same as the GPU version and the Dreamy / Ink Wash presets): replace with average
+                let t = -amount / 100;
                 pixels[idx]   = Math.round(original[idx]*(1-t) + (sr/cnt)*t);
                 pixels[idx+1] = Math.round(original[idx+1]*(1-t) + (sg/cnt)*t);
                 pixels[idx+2] = Math.round(original[idx+2]*(1-t) + (sb/cnt)*t);
             } else {
-                // Sharpen: unsharp mask
-                let t = -amount / 100;
+                // Sharpen (positive): unsharp mask
+                let t = amount / 100;
                 pixels[idx]   = Math.min(255, Math.max(0, Math.round(original[idx] + (original[idx] - sr/cnt) * t * 3)));
                 pixels[idx+1] = Math.min(255, Math.max(0, Math.round(original[idx+1] + (original[idx+1] - sg/cnt) * t * 3)));
                 pixels[idx+2] = Math.min(255, Math.max(0, Math.round(original[idx+2] + (original[idx+2] - sb/cnt) * t * 3)));
@@ -4694,7 +4880,7 @@ function applyCornerPin() {
         let offset = 0;
 
         if (cornerpinPreset === 'perspective') {
-            offset = (t - 0.5) * videoW * 0.3 * intensity;
+            offset = (1 - t) * videoW * 0.15 * intensity;
         } else if (cornerpinPreset === 'squeeze') {
             offset = Math.sin(t * Math.PI) * videoW * 0.25 * intensity;
         } else if (cornerpinPreset === 'twist') {
@@ -4703,8 +4889,10 @@ function applyCornerPin() {
             offset = t * videoW * 0.25 * intensity;
         }
 
+        // The same amount comes off both sides, so the picture stays upright.
+        offset = Math.abs(offset);
         let destX = videoX + offset;
-        let destW = videoW - 2 * Math.abs(offset);
+        let destW = videoW - 2 * offset;
         if (destW < 2) destW = 2;
         ctx.drawImage(buf, videoX, srcY, videoW, srcH, destX, srcY, destW, srcH);
     }
@@ -4894,19 +5082,12 @@ const LAYER_BLEND_MODES = [
 
 const _eyeSvgOn = '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>';
 const _eyeSvgOff = '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"><path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19"/><line x1="1" y1="1" x2="23" y2="23"/></svg>';
-const _settingsSvg = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/><line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/><line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/><line x1="1" y1="14" x2="7" y2="14"/><line x1="9" y1="8" x2="15" y2="8"/><line x1="17" y1="16" x2="23" y2="16"/></svg>';
 
 function buildLayersPanel() {
     const container = document.getElementById('fx-layers-panel');
     if (!container) return;
 
-    // -- Active Effects section --
-    let html = '<div class="layers-section">';
-    html += '<div class="layers-header">Active Effects</div>';
-    html += '<span class="hint-text">Effects currently applied to the scene. Click the eye to toggle, settings to adjust.</span>';
-    html += '<div id="layers-fx-list" class="layers-fx-list"></div>';
-    html += '</div>';
-
+    let html = '';
     // -- FX Master Opacity --
     html += '<div class="layer-card" data-layer="effects">';
     html += '<div class="layer-row"><span class="layer-name">Effects Master</span>';
@@ -4996,85 +5177,9 @@ function _wireLayersPanelEvents(container) {
     });
 }
 
-function _rebuildActiveEffectsList() {
-    const list = document.getElementById('layers-fx-list');
-    if (!list) return;
-
-    list.textContent = '';
-
-    if (activeEffects.size === 0) {
-        const hint = document.createElement('span');
-        hint.className = 'hint-text';
-        hint.style.padding = '4px 0';
-        hint.textContent = 'No effects active';
-        list.appendChild(hint);
-        return;
-    }
-
-    // Built via DOM APIs (not innerHTML) so effect names/labels are never parsed as markup.
-    // The SVG icon constants are developer-controlled and safe as innerHTML on the buttons.
-    activeEffects.forEach(name => {
-        let cfg = FX_UI_CONFIG[name];
-        let label = cfg ? cfg.label : name.toUpperCase();
-        let catColor = FX_CAT_COLORS[FX_CATEGORIES[name]] || '#4A3D60';
-        let isHidden = hiddenEffects.has(name);
-
-        const item = document.createElement('div');
-        item.className = 'layers-fx-item' + (isHidden ? ' layers-fx-hidden' : '');
-        item.style.setProperty('--pp-cat-color', catColor);
-
-        const nameEl = document.createElement('span');
-        nameEl.className = 'layers-fx-name';
-        nameEl.textContent = label;
-        item.appendChild(nameEl);
-
-        const settingsBtn = document.createElement('button');
-        settingsBtn.className = 'layers-fx-settings';
-        settingsBtn.dataset.effect = name;
-        settingsBtn.title = 'Open settings';
-        settingsBtn.innerHTML = _settingsSvg;
-        item.appendChild(settingsBtn);
-
-        const eyeBtn = document.createElement('button');
-        eyeBtn.className = 'layers-fx-eye';
-        eyeBtn.dataset.effect = name;
-        eyeBtn.title = 'Toggle effect';
-        eyeBtn.innerHTML = isHidden ? _eyeSvgOff : _eyeSvgOn;
-        item.appendChild(eyeBtn);
-
-        list.appendChild(item);
-    });
-
-    // Wire settings buttons — jump to effect in its category tab
-    list.querySelectorAll('.layers-fx-settings').forEach(btn => {
-        btn.addEventListener('click', () => {
-            let eff = btn.dataset.effect;
-            let cat = FX_CATEGORIES[eff];
-            if (cat) switchFxCategory(cat);
-            selectFxEffect(eff);
-        });
-    });
-
-    // Wire eye toggles — toggle hidden (not remove)
-    list.querySelectorAll('.layers-fx-eye').forEach(btn => {
-        btn.addEventListener('click', () => {
-            let eff = btn.dataset.effect;
-            if (hiddenEffects.has(eff)) {
-                hiddenEffects.delete(eff);
-            } else {
-                hiddenEffects.add(eff);
-            }
-            _rebuildActiveEffectsList();
-        });
-    });
-}
-
 function updateLayerStates() {
     const container = document.getElementById('fx-layers-panel');
     if (!container || !container._built) return;
-
-    // Rebuild active effects list
-    _rebuildActiveEffectsList();
 
     // Sync scene layer eye buttons
     const eyeMap = {
