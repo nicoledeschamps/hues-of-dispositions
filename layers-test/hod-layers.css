@@ -1,0 +1,85 @@
+/* The Layers tab, and the outlines on the picture that show what can be moved. */
+#hod-scenes #studio-layers h3 { margin: 16px 0 8px; font: 500 12px/1.4 'Inter',sans-serif; color: #cfcbd2; letter-spacing: 0; text-transform: none; }
+#hod-scenes #studio-layers #ly-body > h3:first-child { margin-top: 0; }
+#hod-scenes #studio-layers h4 { margin: 14px 0 7px; font: 500 12px/1.4 'Inter',sans-serif; color: #e2dfe4; letter-spacing: 0; text-transform: none; }
+#hod-scenes #studio-layers button { border-radius: 6px; background: #14151a; border: 1px solid var(--ws-line); color: #ece6ea; text-transform: none; letter-spacing: 0; }
+#hod-scenes #studio-layers button:hover:not(:disabled) { background: #22232a; }
+#hod-scenes #studio-layers button:disabled { opacity: .45; cursor: default; }
+#hod-scenes #studio-layers button[aria-pressed="true"] { border-color: var(--ws-rose); background: #2b1a21; color: #ffdce6; }
+#hod-scenes #studio-layers [hidden] { display: none !important; }
+#hod-scenes #studio-layers .ly-quiet { background: transparent; border-color: transparent; color: var(--sc-rose); padding-inline: 0; justify-self: start; }
+#hod-scenes #studio-layers .ly-note { margin: 8px 0 0; font: 11.5px/1.5 'Inter',sans-serif; color: #b9b4bd; }
+#hod-scenes #studio-layers .ly-note:empty { display: none; }
+
+#hod-scenes .ly-looks { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: 8px; }
+#hod-scenes #studio-layers .ly-looks button { display: flex; flex-direction: column; padding: 0 0 6px; gap: 6px; overflow: hidden; font: 500 11.5px/1.3 'Inter',sans-serif; align-items: center; justify-content: flex-start; }
+#hod-scenes #studio-layers .ly-looks .ly-none { justify-content: center; padding: 6px; color: #c5c2ca; }
+#hod-scenes .ly-looks i { width: 100%; aspect-ratio: 16/9; background: #0d0e12 url('hues-looks.webp?v=20261224-layers') 0 0/100% 700% no-repeat; }
+#hod-scenes #studio-layers .ly-looks button[aria-pressed="true"] { box-shadow: 0 0 0 1px var(--ws-rose); }
+
+#hod-scenes .ly-colors { display: grid; gap: 8px; margin-top: 12px; }
+#hod-scenes .ly-chips { display: flex; flex-wrap: wrap; gap: 5px; margin-bottom: 10px; }
+#hod-scenes #studio-layers .ly-chips button { padding: 6px 9px; }
+
+#hod-scenes .ly-box, #hod-scenes .ly-inline { display: grid; gap: 9px; padding: 11px; margin-bottom: 10px; border: 1px solid var(--ws-line); border-radius: 6px; background: #121318; }
+#hod-scenes .ly-inline { margin: 0; border: 0; border-top: 1px solid var(--ws-line); border-radius: 0 0 6px 6px; background: none; }
+#hod-scenes .ly-field { display: grid; grid-template-columns: 74px minmax(0,1fr); align-items: center; gap: 8px; }
+#hod-scenes #studio-layers :is(.ly-field,.ly-slide) label { margin: 0; font: 12px/1.4 'Inter',sans-serif; color: #dcd6de; text-transform: none; letter-spacing: 0; }
+#hod-scenes #studio-layers :is(.ly-field select, .ly-field input[type="text"], #ly-search) { width: 100%; box-sizing: border-box; height: 34px; padding: 5px 8px; font: 12px 'Inter',sans-serif; color: #f0ebef; background: #17181d; border: 1px solid #303138; border-radius: 6px; }
+#hod-scenes .ly-ink { display: flex; align-items: center; gap: 8px; }
+#hod-scenes #studio-layers .ly-field input[type="color"] { width: 44px; height: 30px; padding: 2px; border: 1px solid #303138; border-radius: 6px; background: #17181d; cursor: pointer; }
+#hod-scenes #studio-layers .ly-ink button { min-height: 28px; padding: 4px 8px; font-size: 11px; }
+#hod-scenes .ly-slide { display: grid; grid-template-columns: 74px minmax(0,1fr) 44px; align-items: center; gap: 8px; }
+#hod-scenes .ly-slide output { grid-column: 3; grid-row: 1; text-align: right; font: 11.5px ui-monospace,Menlo,monospace; color: var(--sc-rose); }
+#hod-scenes .ly-slide input { grid-column: 2; grid-row: 1; width: 100%; min-width: 0; margin: 0; }
+#hod-scenes #studio-layers .ly-tick { display: flex; justify-content: flex-start; align-items: center; gap: 8px; margin: 0; font: 12px/1.4 'Inter',sans-serif; color: #dcd6de; text-transform: none; letter-spacing: 0; cursor: pointer; }
+#hod-scenes .ly-tick input { width: 15px; height: 15px; margin: 0; }
+
+#hod-scenes #ly-stack { display: grid; gap: 6px; margin: 0; padding: 0; list-style: none; }
+#hod-scenes .ly-row { border: 1px solid var(--ws-line); border-radius: 6px; background: #14151a; min-width: 0; }
+#hod-scenes .ly-line { display: flex; align-items: center; min-height: 36px; padding-right: 4px; }
+#hod-scenes .ly-line b { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 500 12.5px/1.4 'Inter',sans-serif; color: #f3edf0; }
+#hod-scenes #studio-layers .ly-line button { flex: 0 0 auto; padding: 5px 6px; background: transparent; border-color: transparent; color: #aaa6b0; font-size: 11.5px; white-space: nowrap; }
+#hod-scenes #studio-layers .ly-line button:hover { color: #fff; }
+#hod-scenes #studio-layers .ly-line .ly-grip { width: 30px; padding: 0; font-size: 14px; color: #77747e; cursor: grab; touch-action: none; }
+#hod-scenes #studio-layers .ly-line .ly-set { max-width: 45%; overflow: hidden; text-overflow: ellipsis; }
+#hod-scenes #studio-layers .ly-line .ly-eye { min-width: 42px; }
+#hod-scenes #studio-layers .ly-line .ly-x { width: 26px; padding: 0; font-size: 15px; }
+#hod-scenes .ly-off b { color: #85828b; }
+#hod-scenes .ly-base { border-style: dashed; background: transparent; }
+#hod-scenes .ly-base b { padding-left: 30px; color: #bcb8c1; }
+#hod-scenes .ly-moving { opacity: .5; }
+#hod-scenes .ly-before { box-shadow: 0 -3px 0 -1px var(--ws-rose); }
+#hod-scenes .ly-after { box-shadow: 0 3px 0 -1px var(--ws-rose); }
+#hod-scenes #studio-layers #ly-add { width: 100%; min-height: 38px; margin-top: 10px; background: var(--ws-rose); border: 0; color: #290f19; font: 600 12.5px 'Inter',sans-serif; }
+#hod-scenes #studio-layers #ly-add:hover { background: #ffd9e4; }
+#hod-scenes .ly-keep { display: flex; flex-wrap: wrap; gap: 6px; margin: 12px 0 0; }
+#hod-scenes #studio-layers #ly-more { margin-top: 16px; }
+
+#hod-scenes .ly-options { display: flex; flex-wrap: wrap; gap: 6px; }
+#hod-scenes #studio-layers .ly-options button { padding: 6px 10px; }
+#hod-scenes .ly-fx { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: 7px; margin-top: 9px; }
+#hod-scenes #studio-layers .ly-fx button { display: flex; flex-direction: column; align-items: center; justify-content: flex-start; gap: 5px; padding: 0 0 6px; overflow: hidden; font: 500 11px/1.3 'Inter',sans-serif; }
+#hod-scenes .ly-fx i { width: 100%; aspect-ratio: 260/112; background: #0d0e12 url('hues-library.webp?v=20261222-air') 0 0/900% 1200% no-repeat; }
+#hod-scenes .ly-fx i[style=""] { background-image: none; }
+#hod-scenes .ly-fx span { padding-inline: 4px; overflow-wrap: anywhere; }
+#hod-scenes .ly-fx small { color: #ffe1a6; font-size: 10px; }
+
+#hod-scenes #ly-back { display: inline-flex; align-items: center; margin-right: auto; padding: 5px 9px; font: 500 12px 'Inter',sans-serif; color: #290f19; background: var(--ws-rose); border: 0; border-radius: 6px; white-space: nowrap; }
+#hod-scenes #ly-back[hidden] { display: none; }
+#hod-scenes .sc-title:has(#ly-back:not([hidden])) h2 { font-size: 21px; margin-left: 4px; }
+/* An effect inside one box: only its own settings. */
+.ly-box-fx #hod-scenes :is(#fx-view-switcher,#studio-library,#studio-remove,.fx-type-row,#fx-selector-row,#studio-tune .fx-audio-sync) { display: none !important; }
+
+/* Page elements, so a recording never shows them. */
+#hod-scenes #ly-stage { position: absolute; inset: 0; overflow: hidden; pointer-events: none; }
+#hod-scenes #ly-stage[hidden], #hod-scenes #ly-stage .ly-hit[hidden] { display: none; }
+#hod-scenes #ly-stage .ly-hit { position: absolute; display: block; box-sizing: border-box; min-width: 0; min-height: 0; margin: 0; padding: 0; background: transparent !important; border: 1px dashed transparent; border-radius: 0; pointer-events: auto; cursor: move; touch-action: none; }
+#hod-scenes #ly-stage .ly-hit:hover { border-color: #ffffffb0; }
+#hod-scenes #ly-stage .ly-hit.ly-picked { border: 2px solid var(--ws-rose); }
+#hod-scenes #ly-stage .ly-hit:focus-visible { outline: 2px solid #fff; outline-offset: 2px; }
+#hod-scenes .ly-corner { position: absolute; right: -1px; bottom: -1px; width: 16px; height: 16px; background: var(--ws-rose); border: 2px solid #290f19; box-sizing: border-box; cursor: nwse-resize; display: none; }
+#hod-scenes #ly-stage :is(.ly-hit:hover,.ly-picked,.ly-hit:focus-visible) :is(.ly-corner,.ly-spin) { display: block; }
+#hod-scenes .ly-spin { position: absolute; left: -1px; bottom: -1px; width: 16px; height: 16px; border-radius: 50%; background: #fff; border: 2px solid #290f19; box-sizing: border-box; cursor: grab; display: none; }
+@media (pointer: coarse) { #hod-scenes :is(.ly-corner,.ly-spin) { width: 26px; height: 26px; } }
+@media (max-width: 535px) { #top-bar #section-nav .section-tab { font-size: 11px; } }
