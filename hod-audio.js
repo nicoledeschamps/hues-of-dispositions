@@ -945,6 +945,7 @@ function setupAudioUIListeners() {
 // ═══ MICROPHONE INPUT ═══
 let micStream = null;
 let micSource = null;
+let micSilentOutput = null;
 let micActive = false;
 let micRequest = null;
 
@@ -1013,7 +1014,12 @@ async function startMicrophone() {
         audioGainNode = audioContext.createGain();
         micSource.connect(audioAnalyser);
         audioAnalyser.connect(audioGainNode);
-        // Don't connect to destination — avoid feedback
+        // Keep Chrome pulling samples before recording starts. The recorder
+        // takes its audio upstream of this permanently silent speaker path.
+        micSilentOutput = audioContext.createGain();
+        micSilentOutput.gain.value = 0;
+        audioGainNode.connect(micSilentOutput);
+        micSilentOutput.connect(audioContext.destination);
 
         frequencyData = new Uint8Array(audioAnalyser.frequencyBinCount);
         floatFreqData = new Float32Array(audioAnalyser.frequencyBinCount);
@@ -1035,6 +1041,8 @@ async function startMicrophone() {
         if (micRequest !== request) return null;
         if (stream) stream.getTracks().forEach(t => t.stop());
         if (micStream && stream === micStream) {
+            micSilentOutput?.disconnect();
+            micSilentOutput = null;
             micStream = micSource = null;
             micActive = false;
             _restoreSavedFileAudioGraph();
@@ -1055,6 +1063,8 @@ function stopMicrophone() {
         micStream.getTracks().forEach(t => t.stop());
         micStream = null;
     }
+    micSilentOutput?.disconnect();
+    micSilentOutput = null;
     if (micSource) { try { micSource.disconnect(); } catch(e){} micSource = null; }
     if (audioAnalyser) { try { audioAnalyser.disconnect(); } catch(e){} }
     if (audioGainNode) { try { audioGainNode.disconnect(); } catch(e){} }

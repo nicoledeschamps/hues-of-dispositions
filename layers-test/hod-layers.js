@@ -41,8 +41,27 @@ window.HODLayers = (function () {
         s.b += (v - s.b) * audioApproach(v > s.b ? .35 : .004, audioFrameTicks);
         return v < .04 ? 0 : Math.pow(clamp((v - s.a) / Math.max(.07, s.b - s.a)), 1.7);
     }
+    // A quiet voice can occupy just a few bins. Keep its peaks and let a
+    // steady room tone gradually become the floor of each frequency band.
+    const micFloor = new Float32Array(48);
+    let lastMic = null;
+    function micLevel(i, a, b, hz) {
+        let peak = -100;
+        for (let j = Math.max(1, Math.floor(a / hz)); j <= b / hz && j < floatFreqData.length; j++) {
+            peak = Math.max(peak, floatFreqData[j]);
+        }
+        const floor = micFloor[i];
+        micFloor[i] += (Math.min(-54, peak) - floor) * audioApproach(peak < floor ? .15 : .003, audioFrameTicks);
+        return clamp((peak - Math.max(-84, floor + 6)) / 46);
+    }
     function hear() {
         const live = audioLoaded && audioAnalyser && frequencyData && (audioPlaying || micActive || (videoAudioActive && videoPlaying));
+        const mic = live && micActive ? audioAnalyser : null;
+        if (mic !== lastMic) {
+            lastMic = mic;
+            micFloor.fill(-84);
+            dirty = true;
+        }
         let to = { low: .4, mid: .4, high: .35, spec: rest };
         if (live) {
             const bins = frequencyData;
@@ -51,6 +70,7 @@ window.HODLayers = (function () {
             const low = fit('low', mean(40, 160)), mid = fit('mid', mean(300, 2600)), high = fit('high', mean(4000, 11000));
             to = { low, mid, high, spec: rest.map((_, i) => {
                 const a = 45 * Math.pow(220, i / 48), b = Math.max(a + hz, 45 * Math.pow(220, (i + 1) / 48));
+                if (mic) return micLevel(i, a, b, hz);
                 return clamp((mean(a, b) - .28) * 1.55 + i * .003) * (.3 + .85 * (i < 14 ? low : i < 34 ? mid : high));
             }) };
         }
@@ -61,7 +81,7 @@ window.HODLayers = (function () {
         wasLow = to.low;
         for (const k of ['low', 'mid', 'high']) sound[k] = ease(sound[k], to[k], 9, 2.8);
         // The wave is large, so it breathes with fast beats instead of jumping: quicker than this it flashes.
-        for (let i = 0; i < 48; i++) sound.spec[i] = ease(sound.spec[i], to.spec[i], 8, 2.2);
+        for (let i = 0; i < 48; i++) sound.spec[i] = ease(sound.spec[i], to.spec[i], 8, mic ? 5 : 2.2);
     }
 
     // ── pictures a box can play ──
@@ -214,7 +234,7 @@ window.HODLayers = (function () {
         const m = memory(layer.id), u = unit(), cols = Math.max(2, Math.round(r.w / u)), rows = Math.max(2, Math.round(r.h / u)), now = performance.now();
         m.sheet ||= document.createElement('canvas'); m.pic ||= new Retro.Picture();
         const other = m.sheet.width !== cols || m.sheet.height !== rows;
-        if (other || dirty || (dt && now - m.at >= EVERY)) {
+        if (other || dirty || ((dt || (lastMic && look === 'bars')) && now - m.at >= EVERY)) {
             if (other) { m.sheet.width = cols; m.sheet.height = rows; }
             const k = 240 / Math.max(r.w, r.h), w = Math.max(2, Math.round(r.w * k)), h = Math.max(2, Math.round(r.h * k));
             if (!['star', 'bars'].includes(look) || !m.pic.l) m.pic.read(read(w, h), w, h, now);
@@ -259,7 +279,7 @@ window.HODLayers = (function () {
     function piece(ctx, item) {
         const m = memory(item.id), now = performance.now();
         if (!m.piece) { m.piece = Scene.make(item.piece); m.sheet = document.createElement('canvas'); m.sheet.width = Scene.W; m.sheet.height = Scene.H; m.image = new ImageData(Scene.W, Scene.H); m.px = new Uint32Array(m.image.data.buffer); }
-        if (dirty || (dt && now - m.at >= EVERY && item.piece !== 'ground')) {
+        if (dirty || ((dt || (lastMic && item.piece === 'signal')) && now - m.at >= EVERY && item.piece !== 'ground')) {
             const five = inksOf(item.color), colors = Retro.palette(five).px;
             const P = m.piece.draw(item.o, surroundings(five), sound, dt ? Math.min(.08, (now - m.at) / 1000) : 0);
             for (let i = 0; i < P.length; i++) m.px[i] = P[i] === Scene.CLEAR ? 0 : colors[P[i]];
