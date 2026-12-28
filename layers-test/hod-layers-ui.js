@@ -182,6 +182,65 @@ window.HODLayersUI = (function () {
             M.boxes(state()).map(b => button('Box ' + b.n, () => select(b.n), { id: 'ly-on-' + b.n, 'aria-pressed': String(on === b.n), title: b.name })),
             button('+ Box', addBox, { id: 'ly-add-box', disabled: M.boxes(state()).length >= M.MOST_BOXES }));
     }
+    const audioOpen = new Set();
+    function audioPanel(item) {
+        const A = HODLayerAudio, targets = A.controls(item);
+        const id = 'ly-audio-' + item.id.replace(':', '-') + '-';
+        let cfg = { ...A.defaults, target: Object.keys(targets)[0], ...item.audio };
+        if (!Object.hasOwn(targets, cfg.target)) cfg.target = Object.keys(targets)[0];
+        const meter = el('meter', { min: 0, max: 1, value: 0, 'aria-label': 'Audio response' });
+        const title = el('span'), hint = el('p', { className: 'ly-note' });
+        const panel = el('details', { className: 'ly-audio', open: audioOpen.has(item.id) },
+            el('summary', {}, 'Audio Sync', title, meter));
+        panel.ontoggle = () => {
+            if (!panel.isConnected) return;
+            if (panel.open) audioOpen.add(item.id); else audioOpen.delete(item.id);
+        };
+        function label() {
+            panel.classList.toggle('ly-linked', cfg.enabled);
+            title.textContent = cfg.enabled ? A.bands[cfg.band] + ' → ' + targets[cfg.target] : 'Off';
+        }
+        function update(key, value) {
+            cfg = { ...cfg, [key]: value };
+            const part = { audio: cfg };
+            if (item.kind === 'box' && cfg.enabled) {
+                part.swell = false;
+                if ($('ly-swell')) $('ly-swell').checked = false;
+            }
+            if (item.kind === 'box' || on === 'whole') {
+                const next = M.patch(state(), item.id, part);
+                const order = item.kind === 'fx' && cfg.enabled;
+                L.change(order ? { ...next, ordered: true } : next, true);
+                if (order) $('group-fxlayer').hidden = true;
+            } else setLayer(item, part, true);
+            label();
+        }
+        label();
+        panel.append(el('div', { className: 'ly-inline' },
+            tick(id + 'on', 'Enable audio sync', cfg.enabled, v => update('enabled', v)),
+            pick(id + 'band', 'Frequency', A.bands, cfg.band, v => update('band', v)),
+            pick(id + 'target', 'Target', targets, cfg.target, v => update('target', v)),
+            slide(id + 'intensity', 'Intensity', 0, 100, cfg.intensity, v => update('intensity', v)),
+            slide(id + 'threshold', 'Threshold', 0, 99, cfg.threshold, v => update('threshold', v)),
+            slide(id + 'attack', 'Attack', 0, 500, cfg.attack, v => update('attack', v), ' ms'),
+            slide(id + 'release', 'Release', 0, 1500, cfg.release, v => update('release', v), ' ms'), hint));
+        panel.refreshMeter = () => {
+            const playing = videoLoaded && A.live;
+            meter.value = playing ? A.amount({ id: item.id, audio: cfg }) : 0;
+            if (!panel.open) return;
+            const text = !cfg.enabled ? 'Enable sync to make this layer respond.' : !playing ? 'Play a video with sound on, add a song or use the mic in Audio.' :
+                cfg.target === 'opacity' ? 'Louder sounds fade this layer out. Fast changes can flash.' :
+                'Shorter attack responds faster. Longer release holds the movement. Fast changes can flash.';
+            if (hint.textContent !== text) hint.textContent = text;
+        };
+        panel.refreshMeter();
+        return panel;
+    }
+    setInterval(() => {
+        if (currentSection === 'layers' && !document.hidden) {
+            for (const panel of document.querySelectorAll('#ly-body .ly-audio')) panel.refreshMeter();
+        }
+    }, 80);
     function boxControls(b) {
         const file = L.feedName(b.feed), feeds = { behind: 'What is behind it', main: 'Main video', camera: 'My camera', ...(file ? { [b.feed]: file } : {}), ...(b.feed === 'empty' ? { empty: 'Nothing yet' } : {}), add: 'Add a video or photo…' };
         return el('div', { className: 'ly-box' },
@@ -192,7 +251,8 @@ window.HODLayersUI = (function () {
             slide('ly-size', 'Size', 10, 100, b.w * 100, v => { const now = chosen(), k = v / 100 / now.w; setBox({ w: v / 100, h: Math.min(1, Math.max(.06, now.h * k)) }, true); }),
             ['behind', 'empty'].includes(b.feed) ? null : slide('ly-zoom', 'Zoom', 100, 600, b.zoom * 100, v => setBox({ zoom: v / 100 }, true)),
             turnSlide(b),
-            tick('ly-swell', 'Swells with the bass', b.swell, v => setBox({ swell: v })),
+            tick('ly-swell', 'Swells with the bass', b.swell, v => setBox({ swell: v, audio: v && chosen().audio ? { ...chosen().audio, enabled: false } : chosen().audio })),
+            audioPanel(b),
             button('Remove box ' + b.n, () => remove(b), { id: 'ly-remove-box', className: 'ly-quiet' }));
     }
     function inline(item) {
@@ -231,7 +291,7 @@ window.HODLayersUI = (function () {
         return el('li', { className: 'ly-row' + (off ? ' ly-off' : ''), 'data-id': item.id },
             el('div', { className: 'ly-line' }, grip, el('b', {}, name), button(hint(item), () => settings(item), { className: 'ly-set', 'aria-label': `${name}: ${hint(item).replace(' ›', '')}`, 'aria-expanded': ['fx', 'box', 'track'].includes(item.kind) ? null : String(inside) }),
                 button(off ? 'Show' : 'Hide', () => eye(item), { className: 'ly-eye', 'aria-label': (off ? 'Show ' : 'Hide ') + name }), button('×', () => remove(item), { className: 'ly-x', 'aria-label': 'Remove ' + name })),
-            inside ? inline(item) : null);
+            inside ? inline(item) : null, audioPanel(item));
     }
     // list is shown top first; the model counts from the bottom, and may hold rows that are not shown.
     function place(item, list, at) {

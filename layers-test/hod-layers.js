@@ -3,6 +3,7 @@
 window.HODLayers = (function () {
     'use strict';
     const M = window.HODLayersModel, Scene = window.HODScene, Find = window.HODFind, Retro = window.HODRetro;
+    const A = HODLayerAudio;
     const EVERY = 30;                 // ms between drawings of a pixel layer: videos bring about 30 pictures a second
     const FACE_EVERY = 250;           // at most 4 face reads a second (Nicole, 2026-12-17)
     const KEY = 'hod-layers-v1';
@@ -293,7 +294,7 @@ window.HODLayers = (function () {
         try {
             ctx.beginPath(); ctx.rect(r.x, r.y, r.w, r.h); ctx.clip();
             [videoX, videoY, videoW, videoH] = [r.x, r.y, r.w, r.h];
-            for (const l of layers) writeParams(l.fx, l.params || []);
+            for (const l of layers) { writeParams(l.fx, l.params || []); A.parameter(l); }
             HODPatch.renderChain(layers.map(l => l.fx), route);
         } catch (e) { console.warn('FX error:', e); }
         finally {
@@ -303,6 +304,27 @@ window.HODLayers = (function () {
         }
     }
     let fade = null, split = f => f();     // split: draws on one side only while split view is on (hod-core.js)
+    function renderMapped(ctx, ids) {
+        const patch = HODPatch.isActive();
+        const mapped = new Map(state.items.filter(i => i.kind === 'fx' && i.audio?.enabled).map(i => [i.fx, i]));
+        if (!mapped.size) return patch ? HODPatch.render() : HODPatch.renderChain(ids, 'layers');
+        if (patch) ids = HODPatchModel.order(HODPatch.graph()).filter(id => activeEffects.has(id) && !hiddenEffects.has(id));
+        for (let i = 0; i < ids.length;) {
+            const first = i++, layer = mapped.get(ids[first]);
+            if (!A.separate(layer)) while (i < ids.length && !A.separate(mapped.get(ids[i]))) i++;
+            const group = ids.slice(first, i), restore = [], finish = A.start(ctx, layer, frame());
+            try {
+                for (const id of group) {
+                    const undo = A.parameter(mapped.get(id));
+                    if (undo) restore.push(undo);
+                }
+                HODPatch.renderChain(group, (patch ? 'patch' : 'layers') + (first ? ':' + ids.slice(0, first).join(',') : ''));
+            } finally {
+                for (const undo of restore) undo();
+                finish?.();
+            }
+        }
+    }
     function wholeEffects(ctx, ids) {
         if (!masterFxEnabled || fxMasterOpacity <= 0 || !ids.length) return;
         window.HODPoints?.beforeFx(ctx);
@@ -311,7 +333,7 @@ window.HODLayers = (function () {
             if (fade.width !== ctx.canvas.width || fade.height !== ctx.canvas.height) { fade.width = ctx.canvas.width; fade.height = ctx.canvas.height; }
             fade.getContext('2d').drawImage(ctx.canvas, 0, 0);
         }
-        split(() => { try { HODPatch.isActive() ? HODPatch.render() : HODPatch.renderChain(ids, 'layers'); } catch (e) { console.warn('FX error:', e); } });
+        split(() => { try { renderMapped(ctx, ids); } catch (e) { console.warn('FX error:', e); } });
         if (fxMasterOpacity < 1) { ctx.save(); ctx.globalAlpha = 1 - fxMasterOpacity; ctx.drawImage(fade, 0, 0, width, height); ctx.restore(); }
         window.HODPoints?.afterFx(ctx);
     }
@@ -445,14 +467,20 @@ window.HODLayers = (function () {
             const l = stack[i];
             if (l.kind === 'fx') {
                 const group = [];
-                while (stack[i]?.kind === 'fx' && !group.some(g => g.fx === stack[i].fx)) group.push(stack[i++]);
-                boxEffects(ctx, group, r, item.id + ':' + group[0].id);
+                group.push(stack[i++]);
+                while (!A.separate(l) && stack[i]?.kind === 'fx' && !A.separate(stack[i]) && !group.some(g => g.fx === stack[i].fx)) group.push(stack[i++]);
+                const finish = A.start(ctx, l, r);
+                try { boxEffects(ctx, group, r, item.id + ':' + l.id); }
+                finally { finish?.(); }
                 continue;
             }
             const first = i === 0 && pic;
-            if (l.kind === 'px') pixels(ctx, l, l.pixels, r, l.color || item.color, (w, h) => first ? small(w, h, source, c, 'px') : small(w, h, under.pic, under.at(r), 'stage'));
-            else if (clear && (!item.turn || ['face', 'hand'].includes(l.find))) marks(ctx, l, r, clear.source, clear.c, true, item.turn);
-            else marks(ctx, l, r, source, c, item.feed === 'main');
+            const finish = A.start(ctx, l, r);
+            try {
+                if (l.kind === 'px') pixels(ctx, l, l.pixels, r, l.color || item.color, (w, h) => first ? small(w, h, source, c, 'px') : small(w, h, under.pic, under.at(r), 'stage'));
+                else if (clear && (!item.turn || ['face', 'hand'].includes(l.find))) marks(ctx, l, r, clear.source, clear.c, true, item.turn);
+                else marks(ctx, l, r, source, c, item.feed === 'main');
+            } finally { finish?.(); }
             i++;
         }
         if (item.frame === 'retro') Retro.frame(ctx, r.x, r.y, r.w, r.h, unit(), Retro.palette(five), null, item.name);
@@ -485,6 +513,7 @@ window.HODLayers = (function () {
         last = now;
         rects = new Map();
         dropFeeds();
+        A.sample(state.items);
         if (!drawn().length) return;
         if (!dt && videoEl.elt.currentTime !== begin.at) dirty = true;    // paused and moved to another moment
         begin.at = videoEl.elt.currentTime;
@@ -503,11 +532,13 @@ window.HODLayers = (function () {
             }
             i++;
             if (item.hidden || item.kind === 'track') continue;
+            const finish = A.start(ctx, item, frame());
             try {
-                if (item.kind === 'box') box(ctx, item);
+                if (item.kind === 'box') box(ctx, A.box(item));
                 else if (item.kind === 'piece') piece(ctx, item);
                 else { const F = frame(), s = stage(ctx); pixels(ctx, item, item.pixels, F, item.color, (w, h) => small(w, h, s.pic, s.at(F), 'stage')); }
             } catch (e) { if (!run.said) { run.said = true; console.warn('Layer error:', e); } }
+            finally { finish?.(); }
         }
     }
     const below = (ctx, sides) => { split = sides || split; run(ctx, M.halves(state).below); if (HODLooks.active) HODLooks.draw(); };
@@ -553,7 +584,7 @@ window.HODLayers = (function () {
         blobsVisible = !next.items.find(i => i.kind === 'track').hidden;
         updateLayerStates();
         refreshEffects();
-        change({ ...next, items: next.items.filter(i => i.kind !== 'fx' || rows.includes(i)).map(i => i.kind === 'fx' ? { id: 'fx:' + i.fx, kind: 'fx', fx: i.fx } : i.kind === 'track' ? { id: 'track', kind: 'track' } : i) });
+        change({ ...next, items: next.items.filter(i => i.kind !== 'fx' || rows.includes(i)).map(i => i.kind === 'fx' ? { id: 'fx:' + i.fx, kind: 'fx', fx: i.fx, audio: i.audio } : i.kind === 'track' ? { id: 'track', kind: 'track', audio: i.audio } : i) });
         return true;
     }
     function refreshEffects() { for (const f of [updateEffectCardStates, updateFxOnButton, updateDropdownMarkers, updatePostProcessList, updateCardHighlights]) f(); }
@@ -561,6 +592,7 @@ window.HODLayers = (function () {
     return {
         get state() { return state; }, change, watch: f => { watchers = [...watchers, f]; },
         get ordered() { return state.ordered; }, get editing() { return editing; },
+        startTracking: ctx => A.start(ctx, state.items.find(i => i.kind === 'track'), frame()),
         begin, below, above, syncEffects, edit, stopEditing, startParams, refreshEffects, WHOLE_ONLY,
         useCamera, addFile, feedName: id => feeds.get(id)?.name || null,
         rectOf: id => rects.get(id) || null, frame, sheetRect, inksOf, sound, get spots() { return spots; },

@@ -83,3 +83,22 @@
 #hod-scenes .ly-spin { position: absolute; left: -1px; bottom: -1px; width: 16px; height: 16px; border-radius: 50%; background: #fff; border: 2px solid #290f19; box-sizing: border-box; cursor: grab; display: none; }
 @media (pointer: coarse) { #hod-scenes :is(.ly-corner,.ly-spin) { width: 26px; height: 26px; } }
 @media (max-width: 535px) { #top-bar #section-nav .section-tab { font-size: 11px; } }
+
+/* Keep the band, target and response visible when the controls are folded. */
+#hod-scenes .ly-audio { min-width: 0; border-top: 1px solid var(--ws-line); }
+#hod-scenes .ly-audio summary {
+    display: flex; align-items: center; gap: 7px; padding: 9px 10px;
+    font: 500 11.5px/1.4 'Inter',sans-serif; color: #c4c9cf; cursor: pointer;
+}
+#hod-scenes .ly-audio summary::-webkit-details-marker { display: none; }
+#hod-scenes .ly-audio summary::before { content: '▸'; }
+#hod-scenes .ly-audio[open] summary::before { content: '▾'; }
+#hod-scenes .ly-linked summary { color: var(--ws-rose); }
+#hod-scenes .ly-audio summary span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: right; }
+#hod-scenes .ly-audio meter { width: 42px; height: 8px; border: 0; background: #363139; border-radius: 4px; }
+#hod-scenes .ly-audio meter::-webkit-meter-bar { background: #363139; border: 0; }
+#hod-scenes .ly-audio meter::-webkit-meter-optimum-value { background: var(--ws-rose); }
+#hod-scenes .ly-audio meter::-moz-meter-bar { background: var(--ws-rose); }
+#hod-scenes .ly-audio .ly-inline { border: 0; margin: 0; padding: 6px 10px 12px; }
+#hod-scenes .ly-audio .ly-slide { grid-template-columns: 65px minmax(0,1fr) 54px; }
+#hod-scenes .ly-audio .ly-note { margin: 0; }

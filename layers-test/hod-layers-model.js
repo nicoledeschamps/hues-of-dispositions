@@ -194,8 +194,16 @@
             num(i.zoom, 1, 6) && (i.follow === HOLD || Object.hasOwn(FIND, i.follow)) && num(i.fx, -2, 2) && num(i.fy, -2, 2) && Object.hasOwn(FRAMES, i.frame) &&
             (i.color === '' || HEX.test(i.color)) && Array.isArray(i.stack) && i.stack.length <= MOST_STACK && i.stack.every(goodLayer);
     }
+    function validAudio(item) {
+        const a = item.audio;
+        return (a === undefined || (a && typeof a.enabled === 'boolean' &&
+            ['kick','bass','vocal','hats','full'].includes(a.band) && text(a.target, 90) &&
+            (['size','turn','x','y','opacity'].includes(a.target) || item.kind === 'fx' && /^param:\w+$/.test(a.target)) &&
+            num(a.threshold, 0, 99) && num(a.intensity, 0, 100) && num(a.attack, 0, 500) && num(a.release, 0, 1500))) &&
+            (item.kind !== 'box' || item.stack.every(validAudio));
+    }
     function restore(saved) {
-        if (!saved || !Array.isArray(saved.items) || saved.items.length > 60 || !saved.items.every(goodItem)) return null;
+        if (!saved || !Array.isArray(saved.items) || saved.items.length > 60 || !saved.items.every(goodItem) || !saved.items.every(validAudio)) return null;
         if (saved.items.filter(i => i.kind === 'track').length !== 1 || new Set(saved.items.map(i => i.id)).size !== saved.items.length) return null;
         if (saved.look !== null && !Object.hasOwn(LOOKS, saved.look) || !text(saved.word, 14) || !text(saved.inks, 20) || !HEX.test(saved.own) || !num(saved.next, 1, 1e6)) return null;
         // Files stay on the device and are not saved: those boxes show the main video again.

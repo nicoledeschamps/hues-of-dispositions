@@ -2098,6 +2098,7 @@ function draw() {
 
         // Clip all blob/line drawing to the video frame
         if (blobsVisible && blobsOpacity > 0 && currentMode !== 0 && currentMode !== 23) {
+        const finishTrackingAudio = window.HODLayers?.startTracking(drawingContext);
         if (blobsOpacity < 1.0) {
             if (!_blobOpacityBuf || _blobOpacityBuf.width !== drawingContext.canvas.width || _blobOpacityBuf.height !== drawingContext.canvas.height) {
                 _blobOpacityBuf = document.createElement('canvas');
@@ -2280,6 +2281,7 @@ function draw() {
             drawingContext.drawImage(_blobOpacityBuf, 0, 0);
             drawingContext.restore();
         }
+        finishTrackingAudio?.();
         } // end blobsVisible
 
         // Contour looks replace the boxes, or layer on top of the same boxes when added to a box look.
