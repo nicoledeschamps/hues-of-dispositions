@@ -5276,7 +5276,7 @@
                 <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm1 17h-2v-2h2v2zm2.07-7.75l-.9.92C13.45 12.9 13 13.5 13 15h-2v-.5c0-1.1.45-2.1 1.17-2.83l1.24-1.26c.37-.36.59-.86.59-1.41 0-1.1-.9-2-2-2s-2 .9-2 2H8c0-2.21 1.79-4 4-4s4 1.79 4 4c0 .88-.36 1.68-.93 2.25z"/></svg>
             </button>
         </div>
-        <button class="section-tab ws-export" data-section="export" aria-controls="studio-export" aria-expanded="false" id="export-tab">Export <svg width="15" height="15" viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M8 1v9m-3-3 3 3 3-3M2 9v5h12V9"/></svg></button>
+        <button class="section-tab ws-export" data-section="export" aria-controls="studio-export" aria-expanded="false" id="export-tab">Save video <svg width="15" height="15" viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M8 1v9m-3-3 3 3 3-3M2 9v5h12V9"/></svg></button>
         </div><!-- /.tb-actions -->
         <button class="drawer-toggle" id="drawer-toggle-right" title="Open effects panel" aria-label="Open effects panel">FX</button>
     </header>
@@ -6975,12 +6975,17 @@
     </aside>
     <aside id="studio-export" class="sc-rail studio-tool" role="tabpanel" aria-labelledby="export-tab" hidden>
         <div class="sc-title">
-            <h2>Export</h2>
-            <button id="studio-return" aria-label="Close export">Done</button>
+            <h2>Save video</h2>
+            <button id="studio-return" aria-label="Close save video">Done</button>
+        </div>
+        <div id="save-video">
+            <button type="button" id="save-full" disabled>Save full video</button>
+            <progress id="save-progress" max="100" value="0" aria-label="Video progress" hidden></progress>
+            <p id="save-help" role="status">Load a video to save it with your effects.</p>
         </div>
         <button id="takes-open" type="button" aria-haspopup="dialog"><span>Recordings</span><span id="takes-count">View ›</span></button>
         <p id="takes-status" role="status"></p>
-        <h3 class="take-heading">Next recording</h3>
+        <h3 class="take-heading">Video settings</h3>
         <div class="control-group" id="take-settings">
             <label id="label-export-res">Resolution</label>
             <div class="selector-row" id="export-res-buttons" aria-labelledby="label-export-res">
@@ -7339,7 +7344,7 @@
             <p id="take-info"></p>
             <div id="take-actions"><button id="take-download">Download</button><button id="take-delete">Delete</button></div>
         </section>
-        <p id="takes-empty">No recordings yet. Choose your settings in Export, then press Record and Stop.</p>
+        <p id="takes-empty">No recordings yet. Choose Save full video, or use Record and Stop for a live take.</p>
     </div>
     <p id="takes-note" role="status"></p>
 </dialog>
@@ -7347,7 +7352,7 @@
 <!-- App modules (order matters: core → fx → audio → timeline → mask → tracking) -->
 <div id="delay-status" role="status" hidden style="position:fixed;top:54px;left:50%;transform:translateX(-50%);z-index:9999;background:#07080b;color:#edf1f6;padding:8px 12px;pointer-events:none"></div>
 <script src="hod-flash-safe.js?v=20261217-wcag"></script>
-<script src="hod-core.js?v=20261227-takes"></script>
+<script src="hod-core.js?v=20261228-save-video"></script>
 <script src="hod-presets.js?v=20261222-straight"></script>
 <script src="hod-fx.js?v=20261224-layers"></script>
 <script src="hod-frame-history.js?v=20261221-delay"></script>
@@ -7370,7 +7375,7 @@
 <script src="hod-shapes.js?v=20261214-studio"></script>
 <script src="hod-scene-renderer.js?v=20261217-ink"></script>
 <script src="hod-retro.js?v=20261224-retro2"></script>
-<script src="hod-tracking.js?v=20261224-retro2"></script>
+<script src="hod-tracking.js?v=20261228-steady-color"></script>
 <script src="hod-hand-worker.js?v=20261222-xray"></script>
 <script src="hod-hands.js?v=20261222-air"></script>
 <script src="hod-region-fx.js?v=20261222-pinch"></script>
@@ -7383,16 +7388,17 @@
 <script src="hod-patch-ui.js?v=20261221-studies"></script>
 <script src="hod-orbit.js?v=20261227-orbit-back"></script>
 <script src="hod-flash.js?v=20261221-outline"></script>
-<link rel="stylesheet" href="hod-recordings.css?v=20261227-takes">
+<link rel="stylesheet" href="hod-recordings.css?v=20261228-save-video">
 <script src="hod-take-store.js?v=20261227-takes"></script>
 <script src="hod-recordings.js?v=20261227-orbit-back"></script>
 <script src="hod-export.js?v=20261214-studio"></script>
+<script src="hod-save-video.js?v=20261228-save-video"></script>
 <script src="hod-piece.js?v=20261216-seq4c"></script>
 <script src="hod-patch-layout.js?v=20261214-studio"></script>
 <script src="hod-patch-preview.js?v=20261214-studio"></script>
 <script src="hod-point-player.js?v=20261217-label"></script>
-<script src="hod-points.js?v=20261227-stack-sync"></script>
-<script src="hod-scenes.js?v=20261217-samples"></script>
+<script src="hod-points.js?v=20261228-steady-color"></script>
+<script src="hod-scenes.js?v=20261228-steady-color"></script>
 <script src="hod-looks.js?v=20261224-layers"></script>
 <script src="hod-frame.js?v=20261222-air"></script>
 <script src="hod-strip.js?v=20261217-fade"></script>
@@ -7400,7 +7406,7 @@
 <script src="hod-layers-model.js?v=20261227-multi-sync"></script>
 <script src="hod-scene.js?v=20261224-layers"></script>
 <script src="hod-layer-audio.js?v=20261227-multi-sync"></script>
-<script src="hod-layers.js?v=20261227-mic-sensitivity"></script>
+<script src="hod-layers.js?v=20261228-steady-color"></script>
 <script src="hod-layers-ui.js?v=20261227-mic-sensitivity"></script>
 <script src="hod-workspace.js?v=20261224-layers"></script>
 

@@ -130,13 +130,13 @@ function adaptiveGridSize(w) {
 }
 
 // 4C: Spatial hash for fast neighbor lookup when >50 blobs
-function buildSpatialHash(blobs, cellSize) {
+function buildSpatialHash(blobs, cellSize, px, py) {
     let grid = {};
     for (let i = 0; i < blobs.length; i++) {
         let b = blobs[i];
         if (b.state === 'expired') continue;
-        let cx = Math.floor((b._tx !== undefined ? b._tx : b.posicao.x) / cellSize);
-        let cy = Math.floor((b._ty !== undefined ? b._ty : b.posicao.y) / cellSize);
+        let cx = Math.floor((px?.[i] ?? b._tx ?? b.posicao.x) / cellSize);
+        let cy = Math.floor((py?.[i] ?? b._ty ?? b.posicao.y) / cellSize);
         let key = cx + ',' + cy;
         if (!grid[key]) grid[key] = [];
         grid[key].push(i);
@@ -584,12 +584,16 @@ function matchAndUpdateBlobs(candidates, numPoints, blobVarLevel) {
     const blobs = _persistentBlobs;
     const px = new Float64Array(blobs.length), py = new Float64Array(blobs.length), tier = new Uint8Array(blobs.length);
     for (let bi = 0; bi < blobs.length; bi++) {
-        const b = blobs[bi], moving = b.state === 'active';
-        px[bi] = b._tx + (moving ? b.velocity.x : 0);
-        py[bi] = b._ty + (moving ? b.velocity.y : 0);
+        const b = blobs[bi];
+        // Carry a moving point across brief gaps for matching only. Never
+        // extrapolate a landmark or let an old velocity drift indefinitely.
+        const coast = b.state === 'lost' && b.feature == null && b.age >= 2 && b.lostFrames <= 2;
+        const steps = coast ? b.lostFrames + 1 : b.state === 'active' ? 1 : 0;
+        px[bi] = b._tx + steps * b.velocity.x;
+        py[bi] = b._ty + steps * b.velocity.y;
         tier[bi] = b.state === 'lost' ? 1 : 0;
     }
-    let hash = blobs.length > 50 ? buildSpatialHash(blobs, maxDist) : null;
+    let hash = blobs.length > 50 ? buildSpatialHash(blobs, maxDist, px, py) : null;
     let best = [];
     for (let ci = 0; ci < screenCandidates.length; ci++) {
         const cx = screenCandidates[ci].x, cy = screenCandidates[ci].y;
@@ -631,6 +635,12 @@ function matchAndUpdateBlobs(candidates, numPoints, blobVarLevel) {
         // makes fast gestures appear to miss the fingertips.
         let sm = cand.feature != null && !_persistenceEnabled ? 0 : _blobSmoothing;
         if (sm > 0) {
+            // Dampen small detector changes, but follow deliberate motion quickly.
+            if (cand.feature == null && sm < 1) {
+                const travel = Math.hypot(cand.x - blob._tx, cand.y - blob._ty);
+                const motion = Math.min(1, travel / Math.max(1, maxDist * .35));
+                sm += sm * (1 - sm) * (1 - 2 * motion);
+            }
             blob._tx = lerp(cand.x, blob._tx, sm);
             blob._ty = lerp(cand.y, blob._ty, sm);
             // Color smoothing — only when close (prevents muddy blending on jumps)
@@ -648,7 +658,8 @@ function matchAndUpdateBlobs(candidates, numPoints, blobVarLevel) {
         }
 
         // Velocity (Tier 2) — byproduct of persistence
-        blob.velocity.set(blob._tx - blob.prevPos.x, blob._ty - blob.prevPos.y);
+        const ticks = blob.lostFrames + 1;
+        blob.velocity.set((blob._tx - blob.prevPos.x) / ticks, (blob._ty - blob.prevPos.y) / ticks);
 
         blob.brightness = _fastBrightness(blob.cor);
         blob.state = 'active';
@@ -767,7 +778,8 @@ function matchAndUpdateBlobs(candidates, numPoints, blobVarLevel) {
     // If nothing is easing blobs per frame (e.g. draw loop not running), snap.
     const easing = typeof frameCount !== 'undefined' && frameCount - _blobMotionFrame <= 2;
     for (let blob of _persistentBlobs) {
-        blob._fadeTarget = blob.state === 'lost' && (blob.lostFrames > RETRO_WAIT || !_retroWindows()) ? 0 : 1;
+        const hold = _retroWindows() ? RETRO_WAIT : blob.feature == null && blob.age >= 2 ? 2 : 0;
+        blob._fadeTarget = blob.state === 'lost' && blob.lostFrames > hold ? 0 : 1;
         if (!easing) {
             blob.posicao.set(blob._tx, blob._ty);
             blob._fade = blob._fadeTarget;

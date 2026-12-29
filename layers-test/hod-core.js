@@ -3138,7 +3138,7 @@ function setupCoreUIListeners() {
                 steps: [{ t:'Video', d:'Live.', done:true, cur:false, act:'focus-upload' },{ t:'Effects', d: effectName || 'Active', done:true, cur:false, act:'choose-effect' },{ t:'Audio', d:'Synced.', done:true, cur:false, act:'go-audio' },{ t:'Add tracking', d:'Choose a look and a target in Blob Tracking.', done:false, cur:true, act:'go-track' }] };
             if (!disc.timeline) return { title: 'Sequence the changes next.', body: 'A short cue lane makes the piece feel intentional.', action: 'go-timeline', actionLabel: '\u2192 Timeline', badge: 'Timeline next',
                 steps: [{ t:'Video', d:'Ready.', done:true, cur:false, act:'focus-upload' },{ t:'Effects', d: effectName || 'Active', done:true, cur:false, act:'choose-effect' },{ t:'Audio', d:'Synced.', done:true, cur:false, act:'go-audio' },{ t:'Tracking', d: modeName || 'Active', done:true, cur:false, act:'go-track' },{ t:'Sequence', d:'Lay down cue segments.', done:false, cur:true, act:'go-timeline' }] };
-            return { title: 'The whole stack is alive. Capture it.', body: 'Move to Export and record a clean pass.', action: 'go-export', actionLabel: '\u2192 Export', badge: 'Ready',
+            return { title: 'The whole stack is alive. Capture it.', body: 'Choose Save video, then Save full video.', action: 'go-export', actionLabel: '\u2192 Save video', badge: 'Ready',
                 steps: [{ t:'Video', d:'Loaded.', done:true, cur:false, act:'' },{ t:'Effects', d: effectName || 'Active', done:true, cur:false, act:'' },{ t:'Audio', d:'Synced.', done:true, cur:false, act:'' },{ t:'Tracking', d: modeName || 'Active', done:true, cur:false, act:'' },{ t:'Timeline', d:'Staged.', done:true, cur:false, act:'' }] };
         }
 
@@ -3156,13 +3156,13 @@ function setupCoreUIListeners() {
 
         if (section === 'timeline') {
             const hasTl = disc.timeline;
-            return { title: hasTl ? 'Cue lane is live. Capture next.' : 'Add a segment to evolve the scene.', body: hasTl ? 'Export is the next step.' : 'A few segments make the motion feel authored.', action: hasTl ? 'go-export' : '', actionLabel: hasTl ? '\u2192 Export' : '\u2192 Add cue', badge: hasTl ? 'Cue live' : 'Cue next',
-                steps: [{ t:'Choose a segment', d:'Add the first timing change.', done:hasTl, cur:!hasTl, act:'' },{ t:'Set blend style', d:'Fade or hard cut.', done:hasTl, cur:false, act:'' },{ t:'Move to export', d:'Capture the sequence.', done:false, cur:hasTl, act:'go-export' }] };
+            return { title: hasTl ? 'Cue lane is live. Capture next.' : 'Add a segment to evolve the scene.', body: hasTl ? 'Choose Save video next.' : 'A few segments make the motion feel authored.', action: hasTl ? 'go-export' : '', actionLabel: hasTl ? '\u2192 Save video' : '\u2192 Add cue', badge: hasTl ? 'Cue live' : 'Cue next',
+                steps: [{ t:'Choose a segment', d:'Add the first timing change.', done:hasTl, cur:!hasTl, act:'' },{ t:'Set blend style', d:'Fade or hard cut.', done:hasTl, cur:false, act:'' },{ t:'Save video', d:'Capture the sequence.', done:false, cur:hasTl, act:'go-export' }] };
         }
 
         // export
-        return { title: 'Record a pass or save a frame.', body: 'The stack is assembled.', action: '', actionLabel: '\u2192 Record', badge: 'Capture',
-            steps: [{ t:'Choose size', d:'Resolution.', done:true, cur:false, act:'' },{ t:'Choose format', d:'WebM or MP4.', done:true, cur:false, act:'' },{ t:'Capture', d:'Record the scene or grab a frame.', done:false, cur:true, act:'' }] };
+        return { title: 'Save your video.', body: 'Save full video plays it once and stops automatically.', action: '', actionLabel: '\u2192 Save full video', badge: 'Capture',
+            steps: [{ t:'Choose size', d:'Resolution.', done:true, cur:false, act:'' },{ t:'Choose format', d:'WebM or MP4.', done:true, cur:false, act:'' },{ t:'Save full video', d:'Keep the tab open until it finishes.', done:false, cur:true, act:'' }] };
     }
 
     function renderGuide() {
@@ -3379,7 +3379,7 @@ function setupCoreUIListeners() {
         { section: 'hands', targetId: 'hand-viz-buttons', title: 'Hand Tracking', body: 'Turn on hand detection. Draw the motion or use a gesture to control an effect.' },
         { section: 'audio', targetId: 'studio-sound-source', title: 'Audio', body: 'Add a song, connect a mic, or use your video sound. Turn on sync to choose a beat response.' },
         { section: 'audio', targetId: 'studio-timeline', title: 'Timeline', body: 'Open the timeline below the picture to arrange effects and save tracking changes.' },
-        { section: 'export', targetId: 'studio-capture', title: 'Export', body: 'Choose a size and format, then record a take or save a frame. The controls stay out of your video.' }
+        { section: 'export', targetId: 'save-video', title: 'Save video', body: 'Choose Save full video to save from the start. Keep this tab open while it plays. Use Record for a live take.' }
     ];
 
     function _updateTour() {
@@ -5396,7 +5396,13 @@ function startRecording(opts) {
         ? HODExport.pickMime(exportSet.format, (m) => MediaRecorder.isTypeSupported(m))
         : (MediaRecorder.isTypeSupported('video/mp4') ? 'video/mp4' : 'video/webm');
     if (opts && opts.inMemory) exportSet.toFile = false;
-    if (!exportSet.toFile) { beginRecording(exportSet, mimeType, null, ''); return; }
+    const launch = (file, note) => {
+        const begin = () => beginRecording(exportSet, mimeType, file, note);
+        if (opts?.full) opts.full.prepare(begin, file);
+        else begin();
+    };
+    exportSet.full = opts?.full;
+    if (!exportSet.toFile) { launch(null, ''); return; }
     // Chrome/Edge: write the take straight to a file the person picks now (the picker needs this click)
     recordingPending = true;
     HODExport.say('choose where to save the recording');
@@ -5404,11 +5410,11 @@ function startRecording(opts) {
         recordingPending = false;
         if (!file) { HODExport.say('recording cancelled · nothing was saved'); return; }
         if (!recordingSourceReady()) { try { file.writable.abort(); } catch (e) {} HODExport.say('load a video first, then record'); return; }
-        beginRecording(exportSet, mimeType, file, '');
+        launch(file, '');
     }).catch((err) => {
         recordingPending = false;
         console.warn('Could not open a file for the recording', err);
-        beginRecording(exportSet, mimeType, null, ' · could not open a file, so this take is kept in memory');
+        launch(null, ' · could not open a file, so this take is kept in memory');
     });
 }
 
@@ -5511,6 +5517,7 @@ function beginRecording(exportSet, mimeType, file, extraNote) {
             if (ui.btnSave) ui.btnSave.style.borderColor = '#e5e5e5';
             let tbSaveEl = document.getElementById('tb-save');
             if (tbSaveEl) tbSaveEl.style.borderColor = '#e5e5e5';
+            exportSet.full?.finish(lastRecordedBlob, lastRecordedSavedAs, res.error || recordingStopNote);
             if (!window.HODExport) return;
             const note = (recordingStopNote ? recordingStopNote + ' · ' : '') + (takeSong ? 'no sound in the file: ' + (takeSong.name || 'your song') + ' plays beside it on your orbit · ' : '');
             recordingStopNote = '';

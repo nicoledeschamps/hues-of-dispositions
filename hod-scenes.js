@@ -453,8 +453,8 @@
         const w = Math.round(sw), h = Math.round(sh);
         if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; }
         const mirror = usingWebcam && _currentFacingMode === 'user';
-        colorPickMap = {sx, sy, sw, sh, mirror};
-        if (!comparing && !inspecting) ctx.drawImage(frame, sx, sy, sw, sh, 0, 0, w, h);
+        colorPickMap = {sx, sy, sw, sh, mirror, original: picking};
+        if (!comparing && !inspecting && !picking) ctx.drawImage(frame, sx, sy, sw, sh, 0, 0, w, h);
         else {
             ctx.save();
             ctx.fillStyle = '#000';   // bars around a clip of another shape
@@ -462,7 +462,7 @@
             if (mirror) { ctx.translate(w, 0); ctx.scale(-1, 1); }
             ctx.drawImage(source, mirror ? sx + sw - videoX - videoW : videoX - sx, videoY - sy, videoW, videoH);
             ctx.restore();
-            if (inspecting) paintTargets();
+            if (inspecting && !picking) paintTargets();
         }
     }
 
@@ -514,11 +514,18 @@
         const vx = (sx + u * sw - videoX) / videoW;
         const vy = (sy + t * sh - videoY) / videoH;
         if (vx < 0 || vx >= 1 || vy < 0 || vy >= 1) return;   // a bar, not the picture
-        const pixel = document.createElement('canvas');
-        pixel.width = pixel.height = 1;
-        const c = pixel.getContext('2d');
-        c.drawImage(v, (mirror ? 1 - vx : vx) * v.videoWidth, vy * v.videoHeight, 1, 1, 0, 0, 1, 1);
-        const data = c.getImageData(0, 0, 1, 1).data;
+        // Sample the displayed source frame, even if playback advanced before the click.
+        let data;
+        if (picking && colorPickMap.original) {
+            data = ctx.getImageData(Math.floor(u * canvas.width), Math.floor(t * canvas.height), 1, 1).data;
+        } else {
+            const pixel = document.createElement('canvas');
+            pixel.width = pixel.height = 1;
+            const c = pixel.getContext('2d');
+            const x = Math.floor(vx * v.videoWidth), y = Math.floor(vy * v.videoHeight);
+            c.drawImage(v, mirror ? v.videoWidth - 1 - x : x, y, 1, 1, 0, 0, 1, 1);
+            data = c.getImageData(0, 0, 1, 1).data;
+        }
         const hex = '#' + Array.from(data.slice(0, 3), n => n.toString(16).padStart(2, '0')).join('');
         if (points.selected) points.setColor(hex);
         else config.color = hex;

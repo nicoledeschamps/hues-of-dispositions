@@ -288,11 +288,16 @@ window.HODLayers = (function () {
     }
     function piece(ctx, item) {
         const m = memory(item.id), now = performance.now();
-        if (!m.piece) { m.piece = Scene.make(item.piece); m.sheet = document.createElement('canvas'); m.sheet.width = Scene.W; m.sheet.height = Scene.H; m.image = new ImageData(Scene.W, Scene.H); m.px = new Uint32Array(m.image.data.buffer); }
+        if (m.pieceType !== item.piece) { m.pieceType = item.piece; m.piece = Scene.make(item.piece); m.sheet = document.createElement('canvas'); m.sheet.width = Scene.W; m.sheet.height = Scene.H; m.image = new ImageData(Scene.W, Scene.H); m.px = new Uint32Array(m.image.data.buffer); }
         if (dirty || ((dt || (lastMic && item.piece === 'signal')) && now - m.at >= EVERY && item.piece !== 'ground')) {
             const five = inksOf(item.color), colors = Retro.palette(five).px;
             const input = item.piece === 'signal' ? waveSound(m, item.o.micSensitivity) : sound;
-            const P = m.piece.draw(item.o, surroundings(five), input, dt ? Math.min(.08, (now - m.at) / 1000) : 0);
+            const env = surroundings(five);
+            // A local swatch overrides both automatic contrast and a preset's ink.
+            // Keep the preset intact so "Same as the look" restores it.
+            if (item.color) env.fg = 2;
+            const options = item.color && (item.piece === 'title' || item.piece === 'signal') ? { ...item.o, c: 2 } : item.o;
+            const P = m.piece.draw(options, env, input, dt ? Math.min(.08, (now - m.at) / 1000) : 0);
             for (let i = 0; i < P.length; i++) m.px[i] = P[i] === Scene.CLEAR ? 0 : colors[P[i]];
             m.sheet.getContext('2d').putImageData(m.image, 0, 0);
             m.at = now;

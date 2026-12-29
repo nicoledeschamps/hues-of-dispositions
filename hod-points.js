@@ -1051,7 +1051,7 @@
             resync = true;
         },
         setColor(hex) {
-            if (currentMode !== 5) setTrackingMode(5);
+            if (currentMode !== 5 && currentMode !== 13) setTrackingMode(5);
             const picker = $('custom-color-picker');
             picker.value = hex;
             picker.dispatchEvent(new Event('input', { bubbles: true }));

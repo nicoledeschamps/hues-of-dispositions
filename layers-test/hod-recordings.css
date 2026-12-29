@@ -50,3 +50,11 @@
     #takes .takes-body { grid-template-columns:1fr; gap:12px; }
     #takes-list { max-height:22vh; }
 }
+
+#hod-scenes #save-full {
+    width:100%; padding:13px; border:0; border-radius:8px; margin-top:12px;
+    background:var(--ws-rose,#f1b7ca); color:#290f19; font:650 15px Inter,sans-serif;
+}
+#save-full:disabled { opacity:.55; }
+#save-progress { width:100%; height:6px; accent-color:var(--ws-rose); margin-top:10px; }
+#hod-scenes #save-help { margin:8px 0; font:13px/1.45 Inter,sans-serif; color:#e4dbe1; }
