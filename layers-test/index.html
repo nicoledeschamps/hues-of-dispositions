@@ -5157,7 +5157,7 @@
     <link rel="stylesheet" href="hod-menu.css?v=20261214-studio">
     <link rel="stylesheet" href="hod-studio.css?v=20261214-studio">
     <link rel="stylesheet" href="hod-scenes.css?v=20261217-samples">
-    <link rel="stylesheet" href="hod-points.css?v=20261224-retro2">
+    <link rel="stylesheet" href="hod-points.css?v=20261228-motion">
     <link rel="stylesheet" href="hod-workspace.css?v=20261227-orbit-back">
     <!-- Mobile debug console (eruda) — triple-tap Saturn icon to toggle -->
     <script>
@@ -5742,6 +5742,26 @@
                 </div>
                 <span class="hint-text">Mix small and large boxes.</span>
             </div>
+                </div>
+                <div class="pt-music" id="pt-steady">
+                    <div class="pt-heading">Tracking motion</div>
+                    <div class="pt-row" role="group" aria-label="Tracking motion">
+                        <button data-steady="smooth">Smooth</button>
+                        <button data-steady="responsive">Responsive</button>
+                        <button data-steady="locked">Locked</button>
+                    </div>
+                    <p class="pt-note" id="pt-steady-note"></p>
+                    <details class="bt-original"><summary>Fine-tune motion</summary>
+                        <div class="sc-slider"><label for="pt-stability">Stability</label><output for="pt-stability"></output>
+                            <input type="range" id="pt-stability" data-opt="stability" data-unit="%" min="0" max="95" step="1"></div>
+                        <div class="sc-slider"><label for="pt-holdMs">Hold time</label><output for="pt-holdMs"></output>
+                            <input type="range" id="pt-holdMs" data-opt="holdMs" data-unit=" ms" min="0" max="800" step="20"></div>
+                        <div class="sc-slider"><label for="pt-prediction">Movement prediction</label><output for="pt-prediction"></output>
+                            <input type="range" id="pt-prediction" data-opt="prediction" data-unit="%" min="0" max="100" step="1"></div>
+                        <div class="sc-slider"><label for="pt-fadeMs">Fade out</label><output for="pt-fadeMs"></output>
+                            <input type="range" id="pt-fadeMs" data-opt="fadeMs" data-unit=" ms" min="0" max="600" step="20"></div>
+                        <p class="pt-note">Hold time keeps a box visible after tracking loses it. Prediction follows its last movement. Fade out controls how long it takes to disappear.</p>
+                    </details>
                 </div>
                 <div class="pt-music">
                     <div class="pt-heading">Move with music<span id="bt-listening"></span></div>
@@ -7356,7 +7376,7 @@
 <!-- App modules (order matters: core → fx → audio → timeline → mask → tracking) -->
 <div id="delay-status" role="status" hidden style="position:fixed;top:54px;left:50%;transform:translateX(-50%);z-index:9999;background:#07080b;color:#edf1f6;padding:8px 12px;pointer-events:none"></div>
 <script src="hod-flash-safe.js?v=20261217-wcag"></script>
-<script src="hod-core.js?v=20261228-save-video"></script>
+<script src="hod-core.js?v=20261228-motion"></script>
 <script src="hod-presets.js?v=20261222-straight"></script>
 <script src="hod-fx.js?v=20261224-layers"></script>
 <script src="hod-frame-history.js?v=20261221-delay"></script>
@@ -7379,7 +7399,7 @@
 <script src="hod-shapes.js?v=20261214-studio"></script>
 <script src="hod-scene-renderer.js?v=20261217-ink"></script>
 <script src="hod-retro.js?v=20261224-retro2"></script>
-<script src="hod-tracking.js?v=20261228-steady-color"></script>
+<script src="hod-tracking.js?v=20261228-motion"></script>
 <script src="hod-hand-worker.js?v=20261222-xray"></script>
 <script src="hod-hands.js?v=20261222-air"></script>
 <script src="hod-region-fx.js?v=20261222-pinch"></script>
@@ -7401,7 +7421,7 @@
 <script src="hod-patch-layout.js?v=20261214-studio"></script>
 <script src="hod-patch-preview.js?v=20261214-studio"></script>
 <script src="hod-point-player.js?v=20261217-label"></script>
-<script src="hod-points.js?v=20261228-steady-color"></script>
+<script src="hod-points.js?v=20261228-motion"></script>
 <script src="hod-scenes.js?v=20261228-tracking-opt-in"></script>
 <script src="hod-looks.js?v=20261224-layers"></script>
 <script src="hod-frame.js?v=20261222-air"></script>

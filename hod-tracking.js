@@ -558,6 +558,8 @@ function _blobTrack(b) {
 
 let _blobCapBase = 10;
 function matchAndUpdateBlobs(candidates, numPoints, blobVarLevel) {
+    const motion = globalThis.HODPoints?.motion;
+    const now = motion ? performance.now() : 0;
     let picked = candidates.slice(0, numPoints);
 
     // Convert to screen coords
@@ -585,10 +587,11 @@ function matchAndUpdateBlobs(candidates, numPoints, blobVarLevel) {
     const px = new Float64Array(blobs.length), py = new Float64Array(blobs.length), tier = new Uint8Array(blobs.length);
     for (let bi = 0; bi < blobs.length; bi++) {
         const b = blobs[bi];
-        // Carry a moving point across brief gaps for matching only. Never
+        // Carry a moving point across brief gaps for matching. Never
         // extrapolate a landmark or let an old velocity drift indefinitely.
         const coast = b.state === 'lost' && b.feature == null && b.age >= 2 && b.lostFrames <= 2;
-        const steps = coast ? b.lostFrames + 1 : b.state === 'active' ? 1 : 0;
+        const lead = motion && b.feature == null ? motion.prediction / 100 : 1;
+        const steps = (coast ? b.lostFrames + 1 : b.state === 'active' ? 1 : 0) * lead;
         px[bi] = b._tx + steps * b.velocity.x;
         py[bi] = b._ty + steps * b.velocity.y;
         tier[bi] = b.state === 'lost' ? 1 : 0;
@@ -681,9 +684,12 @@ function matchAndUpdateBlobs(candidates, numPoints, blobVarLevel) {
     for (let bi = 0; bi < _persistentBlobs.length; bi++) {
         let blob = _persistentBlobs[bi];
         if (blob.matchedThisFrame || blob.state === 'expired') continue;
+        if (motion && !blob.lostFrames) blob._missAt = now;
         blob.lostFrames++;
         let maxLost = _reviveEnabled ? Math.max(_persistDuration, _reviveTime) : _persistDuration;
-        if (blob.lostFrames > maxLost) {
+        // Fast detection can use up the frame budget before a timed fade ends.
+        const holding = motion && blob.age >= 2 && now - blob._missAt < motion.holdMs + motion.fadeMs;
+        if (blob.lostFrames > maxLost && !holding) {
             blob.state = 'expired';
         } else {
             blob.state = 'lost';
@@ -779,7 +785,11 @@ function matchAndUpdateBlobs(candidates, numPoints, blobVarLevel) {
     const easing = typeof frameCount !== 'undefined' && frameCount - _blobMotionFrame <= 2;
     for (let blob of _persistentBlobs) {
         const hold = _retroWindows() ? RETRO_WAIT : blob.feature == null && blob.age >= 2 ? 2 : 0;
+        if (blob.state !== 'lost') blob._missAt = undefined;
         blob._fadeTarget = blob.state === 'lost' && blob.lostFrames > hold ? 0 : 1;
+        if (motion && blob.state === 'lost') {
+            blob._fadeTarget = blob.age >= 2 && now - blob._missAt < motion.holdMs ? 1 : 0;
+        }
         if (!easing) {
             blob.posicao.set(blob._tx, blob._ty);
             blob._fade = blob._fadeTarget;
@@ -803,12 +813,30 @@ function updateBlobMotion() {
     if (!_persistentBlobs || _persistentBlobs.length === 0) { globalThis.HODPoints?.faceMotion(); return; }
     // Reach the new tracked position within about one tracking tick.
     const tickMs = typeof paramValues !== 'undefined' ? map(paramValues[5], 0, 100, 0, 1000) : 80;
-    const k = Math.min(1, 42 / Math.max(16.7, tickMs));
+    const motion = globalThis.HODPoints?.motion;
+    const now = motion ? performance.now() : 0;
+    const elapsed = Math.max(1, deltaTime || 16);
+    // Stability controls the visible glide independently of detector smoothing.
+    const k = motion ? 1 - Math.pow(motion.stability / 100, elapsed / 16.67) :
+        Math.min(1, 42 / Math.max(16.7, tickMs));
     const retro = _retroWindows(), step = videoW * RETRO_SPEED * Math.min(.05, (deltaTime || 16) / 1000);
     for (let b of _persistentBlobs) {
         if (b._tx === undefined) continue;
-        const e = easeBlobDisplay(b.posicao, { x: b._tx, y: b._ty }, b._fade,
-            b._fadeTarget === undefined ? 1 : b._fadeTarget, b.feature != null ? 1 : retro ? k * .5 : k, BLOB_FADE_IN, BLOB_FADE_OUT);
+        let x = b._tx, y = b._ty, fadeElapsed = elapsed;
+        if (motion && b.state === 'lost' && b._missAt !== undefined) {
+            const missing = now - b._missAt;
+            const hold = b.age >= 2 ? motion.holdMs : 0;
+            b._fadeTarget = missing < hold ? 1 : 0;
+            // A slow frame may straddle the end of the hold.
+            fadeElapsed = Math.min(elapsed, Math.max(0, missing - hold));
+            // Only project the display. Leave measured coordinates intact for matching.
+            const lead = Math.min(2, Math.min(hold, missing) / Math.max(16, tickMs)) * motion.prediction / 100;
+            x = Math.max(videoX, Math.min(videoX + videoW, x + lead * b.velocity.x));
+            y = Math.max(videoY, Math.min(videoY + videoH, y + lead * b.velocity.y));
+        }
+        const fadeOut = motion ? (motion.fadeMs ? fadeElapsed / motion.fadeMs : 1) : BLOB_FADE_OUT;
+        const e = easeBlobDisplay(b.posicao, { x, y }, b._fade,
+            b._fadeTarget ?? 1, b.feature != null ? 1 : retro ? k * .5 : k, motion ? elapsed / 100 : BLOB_FADE_IN, fadeOut);
         const dx = e.x - b.posicao.x, dy = e.y - b.posicao.y, far = Math.hypot(dx, dy);
         if (retro && far > step) { e.x = b.posicao.x + dx * step / far; e.y = b.posicao.y + dy * step / far; }
         b.posicao.x = e.x; b.posicao.y = e.y; b._fade = e.fade;

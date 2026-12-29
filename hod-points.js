@@ -35,7 +35,17 @@
     const PLAIN = { boxlook: 'off', whole: 'off', parts: false };
     for (const name of Object.keys(presets)) presets[name] = { ...PLAIN, ...presets[name] };
     const BOXES = 8, eachBox = () => Array.from({ length: BOXES }, () => ({ look: 'off', color: '' }));
-    const defaults = { look: 'classic', ...presets.classic, mode: 'texture',
+    const motionProfiles = {
+        smooth: { stability: 48, holdMs: 220, prediction: 80, fadeMs: 200 },
+        responsive: { stability: 18, holdMs: 80, prediction: 100, fadeMs: 100 },
+        locked: { stability: 68, holdMs: 420, prediction: 40, fadeMs: 280 }
+    };
+    const motionNotes = {
+        smooth: 'Softens small shakes and bridges brief gaps.',
+        responsive: 'Follows fast movement with less delay.',
+        locked: 'Steadier boxes that stay visible longer when a detail disappears.'
+    };
+    const defaults = { ...motionProfiles.smooth, look: 'classic', ...presets.classic, mode: 'texture',
         finger: 0, wander: 0, response: 64, join: true, inks: 'oxblood', own: '#7c2338', each: eachBox() };
     const storeKey = 'hod-blobs-v2';
     let cfg = { ...defaults }, selected = true, enabled = false;
@@ -572,7 +582,7 @@
         try {
             const saved = JSON.parse(localStorage.getItem(storeKey));
             // Pixel looks and face parts came later: older saves have none, and keep looking the same.
-            if (saved) for (const [key, value] of Object.entries({ ...PLAIN, join: false, inks: defaults.inks, own: defaults.own, each: eachBox() })) {
+            if (saved) for (const [key, value] of Object.entries({ ...motionProfiles.smooth, ...PLAIN, join: false, inks: defaults.inks, own: defaults.own, each: eachBox() })) {
                 if (saved[key] === undefined) saved[key] = value;
             }
             if (saved && !/^#[0-9a-f]{6}$/i.test(saved.own)) return null;
@@ -718,13 +728,22 @@
         put($('bt-quantity'), shapeActive ? 'Shape limit' : cfg.density ? 'Quantity' : 'Points');
         put($('bt-sensitivity'), pickable ? 'Color range' : faces() ? 'Extra landmarks' : 'Sensitivity');
         put($('bt-base'), selected && cfg.look === 'classic' ? 'Original boxes' : 'Looks');
+        $('pt-steady').hidden = faces() || cfg.mode === 'fingers';
+        let note = 'Custom motion';
+        for (const b of all('[data-steady]')) {
+            const id = b.dataset.steady;
+            const on = Object.entries(motionProfiles[id]).every(([key, value]) => cfg[key] === value);
+            press(b, on);
+            if (on) note = motionNotes[id];
+        }
+        put($('pt-steady-note'), note);
         for (const b of all('[data-point]')) press(b, selected && b.dataset.point === cfg.look);
         for (const el of fields) {
             const key = el.dataset.opt, value = cfg[key];
             if (el.tagName === 'BUTTON') press(el, value);
             else if (el.type === 'checkbox') el.checked = value;
             else el.value = value;
-            if (el.type === 'range') put(el.parentElement.querySelector('output'), value + '%');
+            if (el.type === 'range') put(el.parentElement.querySelector('output'), value + (el.dataset.unit || '%'));
         }
         const info = cfg.blackout && inside ? 'Only the video inside the boxes stays visible.' :
             faces() && cfg.parts ? 'One box for each part of the face' + (cfg.join ? ', all joined by lines.' : '.') :
@@ -802,6 +821,10 @@
             sync();
         });
     }
+    for (const b of all('[data-steady]')) b.onclick = () => {
+        cfg = { ...cfg, ...motionProfiles[b.dataset.steady] };
+        sync();
+    };
     for (const b of all('[data-point]')) b.onclick = () => {
         // Tapping the current boxes again keeps only the looks layered on them.
         if (native() && cfg.look === b.dataset.point && window.HODScenes?.soloLayers()) return;
@@ -1037,6 +1060,7 @@
         get vary() { return selected && enabled ? beat.vary || 0 : 0; },
         get signal() { return level; },
         get turn() { return beat.turn; },
+        get motion() { return native() && !shapeActive && !faces() && !hands() ? cfg : null; },
         get finger() { return cfg.finger; },
         get wander() { return cfg.wander / 100; },
         get classic() { return cfg.look === 'classic'; },

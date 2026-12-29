@@ -222,3 +222,8 @@
 .pt-inks select { flex: 1; min-width: 0; }
 #pt-panel :is(.pt-each-row, #pt-each, #pt-face-row, #pt-ink-row, #pt-own, #pt-each-reset, .pt-each-row input)[hidden] { display: none; }
 #hod-scenes #pt-face-row .sc-bridge { justify-content: flex-start; margin: 8px 0 0; text-align: left; }
+
+#pt-panel #pt-steady .pt-row { grid-template-columns: 1fr 1.25fr 1fr; margin-top: 8px; }
+#pt-panel #pt-steady button[aria-pressed="true"] { color: #290f19; background: var(--sc-rose); }
+#pt-panel #pt-steady .pt-note { margin: 7px 0; }
+.shape-active #pt-steady { display: none; }

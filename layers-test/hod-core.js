@@ -2141,6 +2141,7 @@ function draw() {
         let _tbc = color(trackBoxColor); // parse once, reuse per blob
         if (activeVizModes.has(8)) blobTagBounds.length = 0;
         for (let p of trackedPoints) {
+            if (p._fade <= .01) continue;
             // Pulse scaling: each blob swells based on pulseIntensity with random delay
             let pScale = 1.0;
             if (pulseIntensity > 0.01) {
@@ -2154,6 +2155,8 @@ function draw() {
             if (activeVizModes.has(10) || activeVizModes.has(12)) {
                 // ZOOM / ASCII — video crop inside blob
                 push();
+                const boxAlpha = drawingContext.globalAlpha;
+                drawingContext.globalAlpha *= p._fade ?? 1;
                 let _vc = screenToVideoCoords(p.posicao.x, p.posicao.y);
                 let srcX = _vc.x, srcY = _vc.y;
                 let isFaceZoom = false;
@@ -2245,12 +2248,14 @@ function draw() {
                     drawingContext.restore();
                     pop();
 
-                    if (isRecording) _vizRecordQueue.push({
+                    if (isRecording && (p._fade ?? 1) >= .999) _vizRecordQueue.push({
                         type: 'ascii', sx, sy, sw, sh, ax, ay, aW, aH,
                         cellSz, cols, rows, chars: _chars
                     });
                 }
 
+                // The border applies the same fade itself.
+                drawingContext.globalAlpha = boxAlpha;
                 // Border — blob style
                 let _vizA = vizZoomBox ? 255 : 80;
                 let _vizWt = vizZoomBox ? trackBoxWeight : trackBoxWeight * 0.67;
