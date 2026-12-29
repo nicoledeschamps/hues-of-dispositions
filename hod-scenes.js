@@ -25,7 +25,7 @@
     const audioInputs = new Set(['bass', 'kick', 'vocal', 'hats', 'full']);
     const ranges = ['amount', 'response', 'sensitivity', 'limit', 'min'];
     const follows = $('scene-follow'), input = $('scene-input');
-    let enabled = false, comparing = false, picking = false, started = false;
+    let enabled = false, comparing = false, picking = false;
     let demoFile = null, demoSilent = false, request = 0, awaitsPlayback = false, previousSource = null;
     // Sample videos for the Samples menu. Stock clips are from Pexels (free to use and edit).
     const SAMPLES = [
@@ -187,10 +187,6 @@
         if (document.body.classList.contains('patch-open')) $('patch-close').click();
         el.hidden = false;
         document.body.classList.add('scene-open');
-        if (!started && currentSection === 'track') {
-            started = true;
-            if (!currentMode && !_userMode) setTrackingMode(_trackingLastMode);
-        }
         trackChanged(currentMode);
         points.sync();
         sync();
