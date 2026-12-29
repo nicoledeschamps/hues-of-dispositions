@@ -2,6 +2,7 @@
 (function () {
     'use strict';
     const $ = id => document.getElementById(id);
+    const record = $('export-record-btn');
     const button = $('save-full'), help = $('save-help'), progress = $('save-progress');
     let job = null, result = '', source;
     function show(message) {
@@ -13,22 +14,27 @@
         const live = usingWebcam;
         const ready = videoLoaded && (live || (Number.isFinite(videoDuration) && videoDuration > 0));
         const busy = recordingPending || isRecording;
-        button.disabled = recordingPending || (!isRecording && (!ready || window.HODLooks?.active));
-        const label = isRecording ? 'Stop recording' : live ? 'Record camera' : 'Save full video';
-        if (button.textContent !== label) button.textContent = label;
+        button.disabled = busy || live || !ready || !!window.HODLooks?.active;
+        record.hidden = false;
+        if (button.textContent !== 'Save full video') button.textContent = 'Save full video';
         const disk = HODExport.settings().toFile;
         const sound = orbitSongIsTheSound() ? 'Your Orbit song plays separately. The file will be silent.' :
             !audioLoaded ? 'For the original audio, turn on Video sound first.' :
             micActive ? 'Includes microphone audio.' : videoAudioActive ? 'Includes video sound.' : 'Includes your audio track.';
         show(busy ? (isRecording ? 'Stop when you’re done. Find the clip in Recordings.' : 'Choose where to save your video.') :
-            !ready ? 'Load a video to save it with your effects.' :
+            !ready ? 'Load a video or start your camera to record.' :
             window.HODLooks?.active ? 'Keep or close the preview first.' :
-            result || (live ? 'Start recording, then press Stop recording.' :
-                (disk ? 'Choose a file location. ' : '') + 'The video plays once from the start with your effects. Keep this tab open. ' +
-                (disk ? 'Saving stops automatically. ' : 'Your download starts at the end. ') + sound));
+            result || (live ? 'Use Record live for your camera. ' + (micActive ? 'Mic is on.' : 'Turn on Mic to include your voice.') :
+                (disk ? 'Choose a file location when prompted. ' : 'Find live takes in Recordings. Full videos download automatically. ') +
+                'Keep this tab open. ' + sound));
     }
+    record.addEventListener('click', () => {
+        result = '';
+        queueMicrotask(refresh);
+    });
     function prepare(begin, file) {
         const task = job = { mode: loopMode, done: false };
+        record.hidden = true;
         recordingPending = true;
         button.disabled = true;
         show('Preparing the first frame…');
@@ -106,11 +112,10 @@
         refresh();
     }
     button.onclick = () => {
-        if (isRecording) { if (job && videoPlaying) togglePlay(); stopRecording(); return; }
-        if (job || recordingPending) return;
+        if (isRecording && job) { if (videoPlaying) togglePlay(); stopRecording(); return; }
+        if (job || recordingPending || isRecording || usingWebcam) return;
         result = '';
-        if (usingWebcam) toggleRecording();
-        else startRecording({ full: { prepare, finish } });
+        startRecording({ full: { prepare, finish } });
         refresh();
     };
     new MutationObserver(refresh).observe($('studio-export'), { attributes: true, attributeFilter: ['hidden'] });

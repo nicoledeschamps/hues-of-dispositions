@@ -162,7 +162,7 @@
   // Record / Stop and Save, everywhere they appear.
   api.syncButtons = function (recording, hasTake) {
     const rec = $('export-record-btn');
-    if (rec) { rec.textContent = recording ? 'STOP' : 'RECORD'; rec.classList.toggle('recording', !!recording); rec.setAttribute('aria-pressed', String(!!recording)); }
+    if (rec) { rec.textContent = recording ? 'Stop recording' : 'Record live'; rec.classList.toggle('recording', !!recording); rec.setAttribute('aria-pressed', String(!!recording)); }
     const save = $('export-save-btn');
     if (save) save.disabled = !hasTake || !!recording;
     const tbSave = $('tb-save');
@@ -201,11 +201,11 @@
       toFileRow.id = 'export-to-file-row'; toFileRow.className = 'checkbox-label hint-text';
       toFileRow.style.cssText = 'display:flex;gap:6px;align-items:center;margin:8px 0 0';
       toFileRow.innerHTML = '<input type="checkbox" id="export-to-file" checked> save to a file while recording';
-      rec.insertAdjacentElement('beforebegin', toFileRow);
+      $('studio-capture').prepend(toFileRow);
     }
     if (toFileRow) {
       toFileRow.hidden = !api.canSaveWhileRecording();
-      toFileRow.title = 'You pick the file when you press RECORD. The video is written as it records, so long takes are safe.';
+      toFileRow.title = 'You pick the file when you start saving. The video is written as it records, so long takes are safe.';
     }
     // a short status line under the Output buttons
     const save = $('export-save-btn');

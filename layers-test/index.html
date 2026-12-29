@@ -6979,7 +6979,12 @@
             <button id="studio-return" aria-label="Close save video">Done</button>
         </div>
         <div id="save-video">
-            <button type="button" id="save-full" disabled>Save full video</button>
+            <div id="save-actions">
+                <button type="button" id="save-full" disabled>Save full video</button>
+                <button type="button" id="export-record-btn" disabled>Record live</button>
+                <span>From the start<br>Stops automatically</span>
+                <span>From now<br>You press Stop</span>
+            </div>
             <progress id="save-progress" max="100" value="0" aria-label="Video progress" hidden></progress>
             <p id="save-help" role="status">Load a video to save it with your effects.</p>
         </div>
@@ -7013,7 +7018,6 @@
         <p id="take-estimate"></p>
         <div class="ws-export-info"><span id="studio-dimensions">No source</span><span id="studio-output-type"></span></div>
         <div id="studio-capture">
-            <button class="selector-btn" id="export-record-btn" style="width:100%;margin:8px 0;background:rgba(124, 64, 80,0.3);border-color:rgba(124, 64, 80,0.5)">RECORD</button>
             <button class="selector-btn" id="export-screenshot-btn" style="width:100%;margin:4px 0">Save frame</button>
             <button class="selector-btn" id="export-save-btn" style="width:100%;margin:4px 0" disabled>Download latest</button>
         </div>
@@ -7388,11 +7392,11 @@
 <script src="hod-patch-ui.js?v=20261221-studies"></script>
 <script src="hod-orbit.js?v=20261227-orbit-back"></script>
 <script src="hod-flash.js?v=20261221-outline"></script>
-<link rel="stylesheet" href="hod-recordings.css?v=20261228-save-video">
+<link rel="stylesheet" href="hod-recordings.css?v=20261228-live-choice">
 <script src="hod-take-store.js?v=20261227-takes"></script>
 <script src="hod-recordings.js?v=20261227-orbit-back"></script>
-<script src="hod-export.js?v=20261214-studio"></script>
-<script src="hod-save-video.js?v=20261228-save-video"></script>
+<script src="hod-export.js?v=20261228-live-choice"></script>
+<script src="hod-save-video.js?v=20261228-live-choice"></script>
 <script src="hod-piece.js?v=20261216-seq4c"></script>
 <script src="hod-patch-layout.js?v=20261214-studio"></script>
 <script src="hod-patch-preview.js?v=20261214-studio"></script>

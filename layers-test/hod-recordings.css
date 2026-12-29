@@ -51,10 +51,16 @@
     #takes-list { max-height:22vh; }
 }
 
-#hod-scenes #save-full {
-    width:100%; padding:13px; border:0; border-radius:8px; margin-top:12px;
-    background:var(--ws-rose,#f1b7ca); color:#290f19; font:650 15px Inter,sans-serif;
+#save-actions { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:6px 8px; margin-top:12px; }
+#save-actions span { text-align:center; font:12px/1.4 Inter,sans-serif; color:#c9bfc8; }
+#hod-scenes #save-actions button {
+    width:100%; min-height:44px; padding:10px 3px; border:0; border-radius:8px;
+    background:var(--ws-rose,#f1b7ca); color:#290f19; font:650 14px Inter,sans-serif;
 }
-#save-full:disabled { opacity:.55; }
+#hod-scenes #save-actions #export-record-btn { color:#ffe1eb; background:#39212c; border:1px solid #a46178; }
+#hod-scenes #save-actions #export-record-btn.recording { color:#290f19; background:#ffe3eb; }
+#save-actions button:disabled { opacity:.5; }
+#save-actions:has(#export-record-btn[hidden]) span, #save-actions button[hidden] { display:none; }
+#save-actions:has(#export-record-btn[hidden]) #save-full { grid-column:1/-1; }
 #save-progress { width:100%; height:6px; accent-color:var(--ws-rose); margin-top:10px; }
 #hod-scenes #save-help { margin:8px 0; font:13px/1.45 Inter,sans-serif; color:#e4dbe1; }
